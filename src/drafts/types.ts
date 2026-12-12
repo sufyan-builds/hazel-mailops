@@ -181,6 +181,12 @@ export interface GenerateDraftInput {
   /** Optional pre-computed Phase 3 intelligence outcome; if omitted, analyzed automatically. */
   intelligenceOutcome?: EmailIntelligenceOutcome;
   sourceIdempotencyKey?: string | null;
+  /**
+   * When true (explicit human "Draft a Reply" click), allows generating a local `pending_review`
+   * draft even when AI flagged benign missing context (`needs_review` with confidence >= 0.60),
+   * while STILL strictly blocking prompt injection, invalid output, and policy blocks.
+   */
+  allowUncertainExplicitDraft?: boolean;
 }
 
 export type GenerateDraftOutcome =
@@ -237,6 +243,7 @@ export interface GenerateRevisionInput {
   sourceEmail: Email;
   threadContext?: DraftThreadContextMessage[];
   intelligenceOutcome?: EmailIntelligenceOutcome;
+  allowUncertainExplicitDraft?: boolean;
 }
 
 export interface DraftRecoveryResult {

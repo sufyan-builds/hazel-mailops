@@ -25,11 +25,27 @@ function matchesAiQuick(item, quick) {
   return true;
 }
 
+function insightRank(item) {
+  if (item.securityWarnings.length > 0 || item.outcome.status === 'rejected_security') return 0;
+  if (item.analyzed === false) return 5;
+  const res = item.outcome.status === 'ok' || item.outcome.status === 'needs_review' ? item.outcome.result : null;
+  if (!res) return 4;
+  if (res.priority === 'critical') return 1;
+  if (res.priority === 'high' || res.suggestedNextAction === 'escalate_human') return 2;
+  if (res.suggestedNextAction === 'reply_needed' || res.suggestedNextAction === 'follow_up_later') return 3;
+  return 4;
+}
+
 export async function renderIntelligence(container, ctx) {
   const params = new URLSearchParams();
   if (state.aiFilter.category !== 'all') params.set('category', state.aiFilter.category);
   const data = await apiGet(`/api/ai-analyses?${params.toString()}`);
-  const items = (data.items || []).filter((item) => matchesAiQuick(item, state.aiFilter.quick));
+  const allItems = data.items || [];
+  const analyzedTotal = allItems.filter((i) => i.analyzed !== false).length;
+  const unanalyzedTotal = Math.max(0, allItems.length - analyzedTotal);
+  const items = allItems
+    .filter((item) => matchesAiQuick(item, state.aiFilter.quick))
+    .sort((a, b) => insightRank(a) - insightRank(b));
 
   clearNode(container);
   const root = el('div', { className: 'stack' });
@@ -112,7 +128,33 @@ export async function renderIntelligence(container, ctx) {
       { className: 'toolbar' },
       segmented,
       catSelect,
-      badge(`${items.length} sample ${items.length === 1 ? 'email' : 'emails'}`, 'neutral'),
+      badge(`${analyzedTotal} analyzed • ${items.length} shown`, 'neutral'),
+      unanalyzedTotal > 0
+        ? el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-xs',
+            text: `Analyze Next ${Math.min(10, unanalyzedTotal)} Unanalyzed`,
+            on: {
+              click: async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = 'Analyzing…';
+                try {
+                  const res = await apiPost('/api/inbox/analyze-batch', { limit: 10 });
+                  showFeedback(
+                    res.rateLimited ? 'warning' : 'success',
+                    `Analyzed ${res.analyzedCount} emails (${res.remainingUnanalyzed} remaining).`,
+                  );
+                  await renderIntelligence(container, ctx);
+                } catch (err) {
+                  showFeedback('error', err.message);
+                  btn.disabled = false;
+                  btn.textContent = `Analyze Next ${Math.min(10, unanalyzedTotal)} Unanalyzed`;
+                }
+              },
+            },
+          })
+        : null,
     ),
   );
 
@@ -144,7 +186,8 @@ export async function renderIntelligence(container, ctx) {
 
   for (const item of items) {
     const sender = parseSender(item.from);
-    const hasResult = item.outcome.status === 'ok' || item.outcome.status === 'needs_review';
+    const isAnalyzed = item.analyzed !== false;
+    const hasResult = isAnalyzed && (item.outcome.status === 'ok' || item.outcome.status === 'needs_review');
     const res = hasResult ? item.outcome.result : null;
     const isSecurity = item.securityWarnings.length > 0 || item.outcome.status === 'rejected_security';
 
@@ -172,7 +215,9 @@ export async function renderIntelligence(container, ctx) {
     card.appendChild(el('h3', { className: 'card-title', text: item.subject }));
 
     const pills = el('div', { className: 'row-wrap' });
-    if (res) {
+    if (!isAnalyzed && !isSecurity) {
+      pills.appendChild(badge('Not analyzed yet', 'neutral'));
+    } else if (res) {
       const prio = formatPriority(res.priority);
       const act = formatRecommendedAction(res.suggestedNextAction);
       pills.appendChild(badge(formatCategory(res.category), 'brand'));
@@ -190,10 +235,12 @@ export async function renderIntelligence(container, ctx) {
       el('div', {
         text: isSecurity
           ? formatEmailSummaryForUser('', true)
-          : res
-            ? res.summary
-            : (item.outcome.reviewReasons || []).map(formatReviewNoteForUser).filter(Boolean).join(' ') ||
-              'Please read this email directly before taking action.',
+          : !isAnalyzed
+            ? 'Hazel only analyzes synced emails when you ask. Click "Analyze This Email" to generate a summary and recommendation.'
+            : res
+              ? res.summary
+              : (item.outcome.reviewReasons || []).map(formatReviewNoteForUser).filter(Boolean).join(' ') ||
+                'Please read this email directly before taking action.',
       }),
     );
 
@@ -201,27 +248,31 @@ export async function renderIntelligence(container, ctx) {
       card.appendChild(el('div', { className: 'priority-row-meta', text: `Why it matters: ${res.priorityReason}` }));
     }
 
-    // Accessible match indicator (zero inline style attributes)
+    // Accessible match indicator (zero inline style attributes; hidden when not analyzed yet)
     const confBand = formatConfidenceBand(res ? res.confidence : null, item.outcome.reviewRequired);
-    const meter = el('progress', {
-      className: 'confidence-meter',
-      value: confBand.pct,
-      attrs: { max: '100', 'aria-label': `Match certainty: ${confBand.label}` },
-    });
-    card.appendChild(
-      el(
-        'div',
-        { className: 'confidence-row' },
-        meter,
-        badge(confBand.label, confBand.tone),
-      ),
-    );
+    if (isAnalyzed || isSecurity) {
+      const meter = el('progress', {
+        className: 'confidence-meter',
+        value: confBand.pct,
+        attrs: { max: '100', 'aria-label': `Match certainty: ${confBand.label}` },
+      });
+      card.appendChild(
+        el(
+          'div',
+          { className: 'confidence-row' },
+          meter,
+          badge(confBand.label, confBand.tone),
+        ),
+      );
+    }
 
-    const missingList = [
-      ...(res?.uncertainty?.missingContext || []),
-      ...(res?.suggestedResponse?.missingInformation || []),
-      ...(item.outcome.reviewRequired ? (item.outcome.reviewReasons || []).map(formatReviewNoteForUser) : []),
-    ].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+    const missingList = isAnalyzed
+      ? [
+          ...(res?.uncertainty?.missingContext || []),
+          ...(res?.suggestedResponse?.missingInformation || []),
+          ...(item.outcome.reviewRequired ? (item.outcome.reviewReasons || []).map(formatReviewNoteForUser) : []),
+        ].filter((v, idx, arr) => v && arr.indexOf(v) === idx)
+      : [];
 
     if (missingList.length > 0 && !isSecurity) {
       const ul = el('ul', {});
@@ -254,7 +305,31 @@ export async function renderIntelligence(container, ctx) {
       }),
     ];
 
-    if (item.draftId) {
+    if (!isAnalyzed && !isSecurity) {
+      actions.push(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary btn-xs',
+          text: 'Analyze This Email',
+          on: {
+            click: async (e) => {
+              const btn = e.currentTarget;
+              btn.disabled = true;
+              btn.textContent = 'Analyzing…';
+              try {
+                await apiPost(`/api/inbox/${encodeURIComponent(item.messageId)}/analyze`, {});
+                showFeedback('success', 'Hazel analyzed this email. Suggestions are advisory only.');
+                await renderIntelligence(container, ctx);
+              } catch (err) {
+                showFeedback('error', err.message);
+                btn.disabled = false;
+                btn.textContent = 'Analyze This Email';
+              }
+            },
+          },
+        }),
+      );
+    } else if (item.draftId) {
       const ds = formatDraftStatus(item.draftStatus);
       actions.push(
         el('button', {

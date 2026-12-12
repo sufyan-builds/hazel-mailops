@@ -20,14 +20,20 @@ import type { ZodType } from 'zod';
 import { RuntimeSafetyGuardError } from '../config/runtime-config';
 import { DRAFT_STATUSES, DraftWorkflowError, type DraftStatus } from '../drafts/types';
 import { GmailProviderError } from '../gmail/errors';
+import { deriveDashboardCallbackUri } from '../gmail/credentials-loader';
+import { DEFAULT_OAUTH_CALLBACK_PATH } from '../gmail/oauth';
 import { redactErrorMessage, redactSensitiveText } from '../persistence/redact';
 import { DashboardService, type DashboardServiceOptions } from './dashboard-service';
 import {
+  AnalyzeBatchPayloadSchema,
+  AnalyzeMessagePayloadSchema,
   ApproveDraftPayloadSchema,
+  DisconnectGmailPayloadSchema,
   EmptyObjectPayloadSchema,
   GenerateDraftPayloadSchema,
   RejectDraftPayloadSchema,
   RequestRevisionPayloadSchema,
+  SyncInboxPayloadSchema,
   type AuditLogScope,
 } from './types';
 
@@ -257,7 +263,18 @@ function mapDomainError(err: unknown): { statusCode: number; code: string; messa
     return { statusCode: statusByCode[err.code] ?? 400, code: err.code, message: err.message };
   }
   if (err instanceof GmailProviderError) {
-    const status = err.code === 'MESSAGE_NOT_FOUND' ? 404 : err.code === 'AUTH_ERROR' ? 401 : 502;
+    const status =
+      err.code === 'MESSAGE_NOT_FOUND'
+        ? 404
+        : err.code === 'AUTH_ERROR'
+          ? 401
+          : err.code === 'PERMISSION_DENIED'
+            ? 403
+            : err.code === 'UNCONFIGURED'
+              ? 400
+              : err.code === 'RATE_LIMITED'
+                ? 429
+                : 502;
     return { statusCode: status, code: err.code, message: err.message };
   }
   return {
@@ -289,7 +306,14 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
 
   const publicDir = resolvePublicDir(opts.publicDir);
   const ownsService = !opts.service;
-  const service = opts.service ?? new DashboardService(opts);
+  const service =
+    opts.service ??
+    new DashboardService({
+      ...opts,
+      callbackUri:
+        opts.callbackUri ??
+        (requestedPort > 0 ? deriveDashboardCallbackUri(requestedPort) : undefined),
+    });
   let activePort = requestedPort;
 
   const server = http.createServer(async (req, res) => {
@@ -345,10 +369,42 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
         }
       }
 
+      // 3b. Google OAuth 2.0 loopback callback (`GET /oauth2callback`)
+      if (method === 'GET' && pathname === DEFAULT_OAUTH_CALLBACK_PATH) {
+        const result = await service.completeGmailOAuthCallback({
+          code: url.searchParams.get('code'),
+          state: url.searchParams.get('state'),
+          error: url.searchParams.get('error'),
+          errorDescription: url.searchParams.get('error_description'),
+        });
+        const location = result.ok
+          ? '/#settings?gmail=connected'
+          : `/#settings?gmail=error&reason=${encodeURIComponent(result.code)}`;
+        applyCommonSecurityHeaders(res, true);
+        res.statusCode = 302;
+        res.setHeader('Location', location);
+        res.end();
+        return;
+      }
+
       // 4. API routes
       if (pathname.startsWith('/api/')) {
         if (method === 'GET' && pathname === '/api/overview') {
           return sendJson(res, 200, await service.getOverview());
+        }
+
+        if (method === 'GET' && pathname === '/api/gmail/status') {
+          return sendJson(res, 200, await service.getGmailStatus());
+        }
+
+        if (method === 'POST' && pathname === '/api/gmail/connect') {
+          await readStrictJsonBody(req, EmptyObjectPayloadSchema);
+          return sendJson(res, 200, await service.initiateGmailConnect());
+        }
+
+        if (method === 'POST' && pathname === '/api/gmail/disconnect') {
+          const payload = await readStrictJsonBody(req, DisconnectGmailPayloadSchema);
+          return sendJson(res, 200, await service.disconnectGmail(payload));
         }
 
         if (method === 'GET' && pathname === '/api/inbox') {
@@ -360,6 +416,25 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
           return sendJson(res, 200, { items, total: items.length });
         }
 
+        const inboxAnalyzeMatch = /^\/api\/inbox\/([^/]+)\/analyze$/.exec(pathname);
+        if (method === 'POST' && inboxAnalyzeMatch) {
+          const messageId = decodeSafePathSegment(inboxAnalyzeMatch[1]);
+          const payload = await readStrictJsonBody(req, AnalyzeMessagePayloadSchema);
+          return sendJson(res, 200, await service.analyzeInboxMessage(messageId, payload));
+        }
+
+        const inboxThreadMatch = /^\/api\/inbox\/([^/]+)\/thread$/.exec(pathname);
+        if (method === 'POST' && inboxThreadMatch) {
+          const messageId = decodeSafePathSegment(inboxThreadMatch[1]);
+          await readStrictJsonBody(req, EmptyObjectPayloadSchema);
+          return sendJson(res, 200, await service.loadMessageThread(messageId));
+        }
+
+        if (method === 'POST' && pathname === '/api/inbox/analyze-batch') {
+          const payload = await readStrictJsonBody(req, AnalyzeBatchPayloadSchema);
+          return sendJson(res, 200, await service.analyzeInboxBatch(payload));
+        }
+
         const inboxMatch = /^\/api\/inbox\/([^/]+)$/.exec(pathname);
         if (method === 'GET' && inboxMatch) {
           const messageId = decodeSafePathSegment(inboxMatch[1]);
@@ -367,14 +442,16 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
         }
 
         if (method === 'POST' && pathname === '/api/inbox/sync') {
-          await readStrictJsonBody(req, EmptyObjectPayloadSchema);
-          const result = await service.syncMockInbox();
+          const payload = await readStrictJsonBody(req, SyncInboxPayloadSchema);
+          const result = await service.syncMockInbox(payload);
           return sendJson(res, 200, result);
         }
 
         if (method === 'POST' && pathname === '/api/inbox/refresh') {
           await readStrictJsonBody(req, EmptyObjectPayloadSchema);
-          const snapshotStatus = await service.refreshMailboxSnapshot({ analyze: true });
+          const snapshotStatus = await service.refreshMailboxSnapshot({
+            analyze: service.aiProvider.mode === 'mock' && service.mailbox.provider.mode === 'mock',
+          });
           return sendJson(res, 200, { snapshotStatus });
         }
 
@@ -403,7 +480,9 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
 
         if (method === 'POST' && pathname === '/api/drafts/generate') {
           const payload = await readStrictJsonBody(req, GenerateDraftPayloadSchema);
-          const outcome = await service.generateDraftForMessage(payload.messageId);
+          const outcome = await service.generateDraftForMessage(payload.messageId, {
+            explicitHumanRequest: true,
+          });
           const status = outcome.outcome === 'created' ? 201 : outcome.outcome === 'failed' ? 502 : 200;
           return sendJson(res, status, outcome);
         }

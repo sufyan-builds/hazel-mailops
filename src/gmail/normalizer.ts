@@ -248,6 +248,84 @@ function stripUnsafeControlChars(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
 }
 
+/**
+ * Decodes RFC 2047 MIME encoded-word headers (e.g. `=?UTF-8?B?...?=` and `=?UTF-8?Q?...?=`)
+ * safely into UTF-8 text. Leaves invalid or unrecognized tokens untouched.
+ */
+export function decodeMimeHeaderValue(raw: string): string {
+  if (!raw || !raw.includes('=?')) return raw;
+  // RFC 2047 §6.2: collapse linear whitespace strictly between adjacent encoded-words
+  const unfolded = raw.replace(/\?=\s+=\?/g, '?==?');
+  return unfolded.replace(/=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g, (full, charsetRaw: string, enc: string, payload: string) => {
+    const charset = charsetRaw.trim().toLowerCase();
+    try {
+      let bytes: Buffer;
+      if (enc.toUpperCase() === 'B') {
+        bytes = Buffer.from(payload, 'base64');
+      } else {
+        // RFC 2047 Q-encoding: `_` represents ASCII space (0x20), `=XX` represents hex byte
+        const outBytes: number[] = [];
+        for (let i = 0; i < payload.length; i++) {
+          const ch = payload[i];
+          if (ch === '_') {
+            outBytes.push(0x20);
+          } else if (ch === '=' && i + 2 < payload.length && /^[0-9a-fA-F]{2}$/.test(payload.slice(i + 1, i + 3))) {
+            outBytes.push(Number.parseInt(payload.slice(i + 1, i + 3), 16));
+            i += 2;
+          } else {
+            outBytes.push(payload.charCodeAt(i) & 0xff);
+          }
+        }
+        bytes = Buffer.from(outBytes);
+      }
+      if (charset === 'iso-8859-1' || charset === 'latin1' || charset === 'latin-1' || charset === 'windows-1252') {
+        return bytes.toString('latin1');
+      }
+      return bytes.toString('utf8');
+    } catch {
+      return full;
+    }
+  });
+}
+
+/**
+ * Decodes RFC 2045 quoted-printable body text (soft line breaks `=\n` and `=XX` hex bytes)
+ * into clean UTF-8 without introducing HTML or control characters.
+ */
+export function decodeQuotedPrintable(raw: string): string {
+  if (!raw || !raw.includes('=')) return raw;
+  const unwrapped = raw.replace(/=\r?\n/g, '');
+  const outBytes: number[] = [];
+  for (let i = 0; i < unwrapped.length; i++) {
+    if (
+      unwrapped[i] === '=' &&
+      i + 2 < unwrapped.length &&
+      /^[0-9a-fA-F]{2}$/.test(unwrapped.slice(i + 1, i + 3))
+    ) {
+      outBytes.push(Number.parseInt(unwrapped.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      const code = unwrapped.charCodeAt(i);
+      if (code < 0x80) {
+        outBytes.push(code);
+      } else {
+        const utf8 = Buffer.from(unwrapped[i], 'utf8');
+        for (const b of utf8) outBytes.push(b);
+      }
+    }
+  }
+  return Buffer.from(outBytes).toString('utf8');
+}
+
+function isPartQuotedPrintable(part: RawGmailMessagePart): boolean {
+  for (const h of part.headers ?? []) {
+    if (h.name.trim().toLowerCase() === 'content-transfer-encoding') {
+      return h.value.trim().toLowerCase() === 'quoted-printable';
+    }
+  }
+  return false;
+}
+
 function splitRecipientList(rawValue: string | undefined): string[] {
   if (!rawValue) return [];
   return rawValue
@@ -313,14 +391,18 @@ function walkParts(part: RawGmailMessagePart | undefined, acc: ExtractedMimeCont
     return;
   }
 
+  const qp = isPartQuotedPrintable(part);
   if (mimeType === 'text/plain') {
-    const text = decodeGmailBodyData(part.body, acc.warnings);
+    let text = decodeGmailBodyData(part.body, acc.warnings);
+    if (qp) text = decodeQuotedPrintable(text);
     if (text.trim()) acc.plainParts.push(text);
   } else if (mimeType === 'text/html') {
-    const html = decodeGmailBodyData(part.body, acc.warnings);
+    let html = decodeGmailBodyData(part.body, acc.warnings);
+    if (qp) html = decodeQuotedPrintable(html);
     if (html.trim()) acc.htmlParts.push(html);
   } else if (!mimeType && part.body?.data && (!part.parts || part.parts.length === 0)) {
-    const text = decodeGmailBodyData(part.body, acc.warnings);
+    let text = decodeGmailBodyData(part.body, acc.warnings);
+    if (qp) text = decodeQuotedPrintable(text);
     if (text.trim()) acc.plainParts.push(text);
   }
 
@@ -349,13 +431,17 @@ export function normalizeGmailMessage(
 
   const warnings: string[] = [];
 
-  // Extract safe operational headers (case-insensitive, allowlisted).
+  // Extract safe operational headers (case-insensitive, allowlisted, RFC 2047 decoded).
   const headers: Record<string, string> = {};
   for (const h of raw.payload?.headers ?? []) {
     const key = h.name.trim().toLowerCase();
     if (!SAFE_HEADER_ALLOWLIST.has(key)) continue;
     if (!(key in headers)) {
-      headers[key] = stripUnsafeControlChars(h.value).trim();
+      const decoded =
+        key === 'from' || key === 'to' || key === 'cc' || key === 'subject'
+          ? decodeMimeHeaderValue(h.value)
+          : h.value;
+      headers[key] = stripUnsafeControlChars(decoded).trim();
     }
   }
 

@@ -63,6 +63,32 @@ export const RequestRevisionPayloadSchema = z
 
 export const EmptyObjectPayloadSchema = z.object({}).strict();
 
+export const SyncInboxPayloadSchema = z
+  .object({
+    loadMore: z.boolean().optional(),
+    fullSync: z.boolean().optional(),
+    analyzeBatchLimit: z.number().int().min(0).max(20).optional(),
+  })
+  .strict();
+
+export const AnalyzeBatchPayloadSchema = z
+  .object({
+    limit: z.number().int().min(1).max(20).optional(),
+  })
+  .strict();
+
+export const AnalyzeMessagePayloadSchema = z
+  .object({
+    force: z.boolean().optional(),
+  })
+  .strict();
+
+export const DisconnectGmailPayloadSchema = z
+  .object({
+    clearLocalCache: z.boolean().optional(),
+  })
+  .strict();
+
 export type AuditLogScope = 'all' | 'mailbox' | 'ai' | 'draft' | 'approval' | 'policy' | 'errors';
 
 export interface DashboardDraftSummary extends DraftRecord {
@@ -83,9 +109,14 @@ export interface DashboardOverviewResponse {
     realIntegrationsConnected: boolean;
   };
   aiStatus: AiProviderStatusSummary;
+  gmailAuth: GmailAuthStatus;
   counts: {
     totalMockEmails: number;
     emailsProcessed: number;
+    analyzedEmails: number;
+    unanalyzedEmails: number;
+    unreadEmails: number;
+    replySuggestedEmails: number;
     pendingDraftReviews: number;
     approvedDrafts: number;
     rejectedDrafts: number;
@@ -138,6 +169,7 @@ export interface DashboardMessageDetailResponse {
   message: NormalizedGmailMessage;
   threadMessages: NormalizedGmailMessage[];
   intelligence: EmailIntelligenceOutcome;
+  analyzed: boolean;
   advisoryNotice: string;
   securityWarnings: string[];
   policyPreview: PolicyDecision;
@@ -153,6 +185,7 @@ export interface DashboardAiAnalysisItem {
   subject: string;
   receivedAt: string | null;
   outcome: EmailIntelligenceOutcome;
+  analyzed: boolean;
   securityWarnings: string[];
   advisoryNotice: string;
   draftStatus: DraftStatus | null;

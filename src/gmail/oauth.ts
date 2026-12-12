@@ -108,7 +108,11 @@ export interface GmailOAuthTokenSet {
   tokenType: 'Bearer';
   scope: string;
   expiresAtIso: string;
+  /** Authenticated Google account email (stored encrypted inside token file, masked in UI/logs). */
+  accountEmail?: string;
 }
+
+export type GoogleOAuthClientType = 'installed' | 'web' | 'env';
 
 export interface GmailAuthStatus {
   state: GmailAuthState;
@@ -116,6 +120,18 @@ export interface GmailAuthStatus {
   readOnlyOnly: boolean;
   scopes: readonly string[];
   message: string;
+  /** Masked account email for safe UI display (e.g. `s***@gmail.com`). */
+  accountEmailMasked?: string | null;
+  /** Stable non-PII tenant/account isolation key (e.g. `gmail:<sha256-prefix>`). */
+  accountKey?: string | null;
+  /** Detected Google OAuth credential type (`installed` desktop, `web`, or `env`). */
+  clientType?: GoogleOAuthClientType | null;
+  /** Active localhost callback URI derived from the server bind port. */
+  redirectUri?: string | null;
+  /** False when a Web OAuth credential is missing the exact active callback URI. */
+  redirectUriCompatible?: boolean;
+  /** Non-secret guidance if Google Cloud Console redirect URI adjustment is needed. */
+  compatibilityWarning?: string | null;
 }
 
 export interface GmailAuthorizationInit {

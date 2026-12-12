@@ -7,7 +7,7 @@
   "author": "Muhammad Sufyan",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sufyan-builds/email-operations-agent.git"
+    "url": "git+https://github.com/sufyan-builds/hazel-mailops.git"
   },
   "keywords": [
     "hazeljs",

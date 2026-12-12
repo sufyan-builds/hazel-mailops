@@ -52,14 +52,27 @@ async function main(): Promise<void> {
 
   const aiLine =
     runtimeConfig.aiProvider === 'gemini'
-      ? `Gemini (${runtimeConfig.geminiModel}) — configured (no live call on startup)`
+      ? `Gemini (${runtimeConfig.geminiModel}) — configured (explicit per-email analysis only)`
       : 'Offline Mock (deterministic)';
+
+  const gmailStatus = await running.service.getGmailStatus();
+  const inboxLine =
+    runtimeConfig.gmailProvider === 'gmail'
+      ? gmailStatus.oauthStatus.state === 'authenticated'
+        ? `LIVE GMAIL (Read-Only, ${gmailStatus.oauthStatus.accountEmailMasked ?? 'connected'}) | NO EMAILS SENT`
+        : gmailStatus.oauthStatus.configured
+          ? `LIVE GMAIL (Read-Only, waiting for sign-in in Settings) | NO EMAILS SENT`
+          : `LIVE GMAIL (Unconfigured — see Settings for credentials.json) | NO EMAILS SENT`
+      : 'OFFLINE MOCK (sample emails) | NO EMAILS SENT';
 
   console.log('\nHazel MailOps — Local Operations Dashboard');
   console.log('='.repeat(64));
   console.log(`  URL        : ${running.url}`);
   console.log(`  Bind host  : ${running.host} (localhost-only)`);
-  console.log(`  Inbox      : OFFLINE MOCK (sample emails) | NO EMAILS SENT`);
+  console.log(`  Inbox      : ${inboxLine}`);
+  if (runtimeConfig.gmailProvider === 'gmail') {
+    console.log(`  OAuth CB   : ${gmailStatus.oauthStatus.redirectUri ?? `${running.url}/oauth2callback`}`);
+  }
   console.log(`  AI         : ${aiLine}`);
   console.log(`  Database   : ${dbPath === ':memory:' ? ':memory:' : dbPath}`);
   console.log('='.repeat(64));

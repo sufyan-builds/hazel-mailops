@@ -1021,6 +1021,22 @@ summary:focus-visible {
   overflow: hidden;
 }
 
+.unread-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+
+.queue-item-unread .queue-item-sender,
+.queue-item-unread .queue-item-subject {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
 /* Reading & Editorial Draft Surfaces */
 .prose-box {
   background: var(--bg-subtle);

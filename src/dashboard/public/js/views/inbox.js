@@ -23,8 +23,34 @@ let inboxSplitEl = null;
 let inboxQueueEl = null;
 let inboxDetailEl = null;
 let inboxDetailSeq = 0;
+let inboxIsLiveGmail = false;
+
+const FRIENDLY_GMAIL_LABELS = {
+  INBOX: 'Inbox',
+  SENT: 'Sent',
+  STARRED: 'Starred',
+  IMPORTANT: 'Important',
+  CATEGORY_PERSONAL: 'Primary',
+  CATEGORY_UPDATES: 'Updates',
+  CATEGORY_PROMOTIONS: 'Promotions',
+  CATEGORY_SOCIAL: 'Social',
+  CATEGORY_FORUMS: 'Forums',
+};
+
+function formatGmailLabelsForUser(labels = []) {
+  const out = [];
+  for (const raw of labels) {
+    if (raw === 'UNREAD') continue;
+    const mapped = FRIENDLY_GMAIL_LABELS[raw];
+    if (mapped && !out.includes(mapped)) out.push(mapped);
+  }
+  return out;
+}
 
 function matchesQuickFilter(item, quick) {
+  if (quick === 'unread') {
+    return Boolean(item.isUnread);
+  }
   if (quick === 'attention') {
     return (
       item.securityWarnings.length > 0 ||
@@ -107,8 +133,9 @@ async function loadMessageDetail(messageId, detailPane) {
   const sender = parseSender(msg.from);
   const warnings = data.securityWarnings || [];
   const isSecurity = warnings.length > 0;
+  const isAnalyzed = data.analyzed !== false;
   const intel = data.intelligence;
-  const hasResult = intel.status === 'ok' || intel.status === 'needs_review';
+  const hasResult = isAnalyzed && (intel.status === 'ok' || intel.status === 'needs_review');
   const result = hasResult ? intel.result : null;
 
   const card = el('article', { className: 'card stack' });
@@ -195,7 +222,13 @@ async function loadMessageDetail(messageId, detailPane) {
     el(
       'div',
       { className: 'stack-sm' },
-      el('h3', { className: 'card-title', text: msg.subject }),
+      el(
+        'div',
+        { className: 'row-wrap' },
+        el('h3', { className: 'card-title', text: msg.subject }),
+        msg.isUnread ? badge('Unread', 'brand') : badge('Read', 'neutral'),
+        ...formatGmailLabelsForUser(msg.labels).map((lbl) => badge(lbl, 'neutral')),
+      ),
       el(
         'div',
         { className: 'row-wrap' },
@@ -206,8 +239,14 @@ async function loadMessageDetail(messageId, detailPane) {
           el('div', { className: 'priority-row-title', text: sender.name }),
           el('div', {
             className: 'priority-row-meta',
-            text: `${sender.email} • Received ${formatDateTime(msg.receivedAt)}`,
+            text: `From: ${sender.email} • Received ${formatDateTime(msg.receivedAt)}`,
           }),
+          (msg.to || []).length > 0
+            ? el('div', {
+                className: 'priority-row-meta',
+                text: `To: ${msg.to.join(', ')}${(msg.cc || []).length > 0 ? ` • Cc: ${msg.cc.join(', ')}` : ''}`,
+              })
+            : null,
         ),
       ),
     ),
@@ -248,67 +287,151 @@ async function loadMessageDetail(messageId, detailPane) {
     );
   }
 
-  // Calm Hazel Summary Callout
+  // Calm Hazel Summary Callout (clearly separated from verified email facts)
   const summaryBox = el('section', { className: 'summary-callout', attrs: { 'aria-label': 'What Hazel found' } });
-  const pillRow = el('div', { className: 'row-wrap' });
-  if (result) {
-    const prio = formatPriority(result.priority);
-    const act = formatRecommendedAction(result.suggestedNextAction);
-    const conf = formatConfidenceBand(result.confidence, intel.reviewRequired);
-    pillRow.appendChild(badge(formatCategory(result.category), 'brand'));
-    if (result.priority === 'critical' || result.priority === 'high') {
-      pillRow.appendChild(badge(prio.label, prio.tone));
-    }
-    pillRow.appendChild(badge(formatIntent(result.intent), 'neutral'));
-    pillRow.appendChild(badge(act.label, act.tone));
-    if (conf.tone === 'attention') {
-      pillRow.appendChild(badge(conf.label, conf.tone));
-    }
-  } else {
-    pillRow.appendChild(badge('Needs your review', 'attention'));
-  }
 
-  summaryBox.appendChild(
-    el(
-      'div',
-      { className: 'row-between' },
-      el('strong', { text: 'What Hazel found' }),
-      el('span', { className: 'priority-row-meta', text: 'Suggestion only — you decide what to do' }),
-    ),
-  );
-  summaryBox.appendChild(pillRow);
-  summaryBox.appendChild(
-    el('div', {
-      text: isSecurity
-        ? formatEmailSummaryForUser('', true)
-        : result
-          ? result.summary
-          : (intel.reviewReasons || []).map(formatReviewNoteForUser).filter(Boolean).join(' ') ||
-            'Please read this email directly before taking action.',
-    }),
-  );
-
-  if (result && result.priorityReason) {
-    summaryBox.appendChild(el('div', { className: 'priority-row-meta', text: `Why it matters: ${result.priorityReason}` }));
-  }
-
-  const missingItems = [
-    ...(result?.uncertainty?.missingContext || []),
-    ...(result?.suggestedResponse?.missingInformation || []),
-  ].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
-
-  if (missingItems.length > 0) {
-    const ul = el('ul', {});
-    for (const m of missingItems) ul.appendChild(el('li', { text: m }));
+  if (!isAnalyzed && !isSecurity) {
     summaryBox.appendChild(
-      el('div', { className: 'checklist-callout' }, el('strong', { text: 'Details to check before replying' }), ul),
+      el(
+        'div',
+        { className: 'row-between' },
+        el('strong', { text: 'Understand this email with Hazel' }),
+        el('span', { className: 'priority-row-meta', text: 'Runs only when you ask' }),
+      ),
     );
+    summaryBox.appendChild(
+      el('div', {
+        text: 'Hazel has not analyzed this email yet. Click below to get a plain-language summary, priority, and suggested next step.',
+      }),
+    );
+    summaryBox.appendChild(
+      el(
+        'div',
+        { className: 'row-wrap' },
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary btn-xs',
+          text: 'Analyze This Email',
+          on: {
+            click: async (e) => {
+              const btn = e.currentTarget;
+              btn.disabled = true;
+              btn.textContent = 'Analyzing…';
+              try {
+                await apiPost(`/api/inbox/${encodeURIComponent(msg.id)}/analyze`, {});
+                showFeedback('success', 'Hazel finished analyzing this email. Recommendations are advisory only.');
+                await loadMessageDetail(msg.id, detailPane);
+              } catch (err) {
+                showFeedback('error', err.message);
+                btn.disabled = false;
+                btn.textContent = 'Analyze This Email';
+              }
+            },
+          },
+        }),
+      ),
+    );
+  } else {
+    const pillRow = el('div', { className: 'row-wrap' });
+    if (result) {
+      const prio = formatPriority(result.priority);
+      const act = formatRecommendedAction(result.suggestedNextAction);
+      const conf = formatConfidenceBand(result.confidence, intel.reviewRequired);
+      pillRow.appendChild(badge(formatCategory(result.category), 'brand'));
+      if (result.priority === 'critical' || result.priority === 'high') {
+        pillRow.appendChild(badge(prio.label, prio.tone));
+      }
+      pillRow.appendChild(badge(formatIntent(result.intent), 'neutral'));
+      pillRow.appendChild(badge(act.label, act.tone));
+      if (conf.tone === 'attention') {
+        pillRow.appendChild(badge(conf.label, conf.tone));
+      }
+    } else {
+      pillRow.appendChild(badge('Needs your review', 'attention'));
+    }
+
+    summaryBox.appendChild(
+      el(
+        'div',
+        { className: 'row-between' },
+        el('strong', { text: 'What Hazel found (AI suggestion)' }),
+        el('span', { className: 'priority-row-meta', text: 'Suggestion only — you decide what to do' }),
+      ),
+    );
+    summaryBox.appendChild(pillRow);
+    summaryBox.appendChild(
+      el('div', {
+        text: isSecurity
+          ? formatEmailSummaryForUser('', true)
+          : result
+            ? result.summary
+            : (intel.reviewReasons || []).map(formatReviewNoteForUser).filter(Boolean).join(' ') ||
+              'Please read this email directly before taking action.',
+      }),
+    );
+
+    if (result && result.priorityReason) {
+      summaryBox.appendChild(el('div', { className: 'priority-row-meta', text: `Why it matters: ${result.priorityReason}` }));
+    }
+
+    if (result?.suggestedResponse?.body && !isSecurity && !data.draft) {
+      summaryBox.appendChild(
+        el(
+          'div',
+          { className: 'checklist-callout' },
+          el('strong', { text: 'Suggested reply idea (advisory draft preview — never sent automatically)' }),
+          el('div', { className: 'priority-row-meta', text: result.suggestedResponse.body.slice(0, 280) }),
+        ),
+      );
+    }
+
+    const missingItems = [
+      ...(result?.uncertainty?.missingContext || []),
+      ...(result?.suggestedResponse?.missingInformation || []),
+    ].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+
+    if (missingItems.length > 0) {
+      const ul = el('ul', {});
+      for (const m of missingItems) ul.appendChild(el('li', { text: m }));
+      summaryBox.appendChild(
+        el('div', { className: 'checklist-callout' }, el('strong', { text: 'Details to check before replying' }), ul),
+      );
+    }
   }
   card.appendChild(summaryBox);
 
-  // Conversation Thread (chronological)
+  // Conversation Thread (chronological — verified email content)
   const threadMsgs = data.threadMessages && data.threadMessages.length > 0 ? data.threadMessages : [msg];
   const threadSection = el('section', { className: 'stack-sm' });
+  const threadHeaderRight = el(
+    'div',
+    { className: 'row-wrap' },
+    el('span', { className: 'priority-row-meta', text: 'Original email • Read-only' }),
+  );
+  if (inboxIsLiveGmail) {
+    threadHeaderRight.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-ghost btn-xs',
+        text: 'Load full thread',
+        on: {
+          click: async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            btn.textContent = 'Loading thread…';
+            try {
+              await apiPost(`/api/inbox/${encodeURIComponent(msg.id)}/thread`, {});
+              await loadMessageDetail(msg.id, detailPane);
+            } catch (err) {
+              showFeedback('error', err.message);
+              btn.disabled = false;
+              btn.textContent = 'Load full thread';
+            }
+          },
+        },
+      }),
+    );
+  }
   threadSection.appendChild(
     el(
       'div',
@@ -317,7 +440,7 @@ async function loadMessageDetail(messageId, detailPane) {
         className: 'card-title',
         text: threadMsgs.length > 1 ? `Conversation (${threadMsgs.length} messages)` : 'Email message',
       }),
-      el('span', { className: 'priority-row-meta', text: 'Sample email • Read-only' }),
+      threadHeaderRight,
     ),
   );
 
@@ -383,12 +506,148 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
   if (state.inboxFilter.category !== 'all') params.set('category', state.inboxFilter.category);
   if (state.inboxFilter.priority !== 'all') params.set('priority', state.inboxFilter.priority);
 
-  const data = await apiGet(`/api/inbox?${params.toString()}`);
+  const [data, ov] = await Promise.all([
+    apiGet(`/api/inbox?${params.toString()}`),
+    apiGet('/api/overview'),
+  ]);
+  if (ctx?.updateShellMeta) ctx.updateShellMeta(ov);
+
+  const isLiveGmail = ov.mode?.gmailMode === 'live';
+  const gmailConnected = isLiveGmail && ov.gmailAuth?.state === 'authenticated';
+  inboxIsLiveGmail = isLiveGmail;
+
   const allReturned = data.items || [];
   const items = allReturned.filter((item) => matchesQuickFilter(item, state.inboxFilter.quick));
 
   clearNode(container);
   const root = el('div', { className: 'stack' });
+
+  // Live Gmail sync & coverage bar so users always know scope and can sync or analyze in 1 click
+  if (isLiveGmail) {
+    const syncedCount = ov.counts?.totalMockEmails ?? allReturned.length;
+    const analyzedCount = ov.counts?.analyzedEmails ?? 0;
+    const unanalyzedCount = ov.counts?.unanalyzedEmails ?? 0;
+    const totalGmail = ov.mailbox?.messagesTotal ?? 0;
+    const hasMore = Boolean(ov.snapshotStatus?.nextPageToken);
+    const scopeText = gmailConnected
+      ? `${ov.snapshotStatus?.scopeLabel || 'Recent Inbox (INBOX)'}: ${syncedCount} synced${totalGmail > syncedCount ? ` of ${totalGmail.toLocaleString()} in Gmail` : ''} • ${analyzedCount} analyzed${unanalyzedCount > 0 ? ` (${unanalyzedCount} waiting)` : ''}`
+      : 'Gmail is not connected yet. Open Settings to connect your account (read-only).';
+
+    const syncBarActions = el('div', { className: 'row-wrap' });
+    if (!gmailConnected) {
+      syncBarActions.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary btn-xs',
+          text: 'Connect Gmail →',
+          on: { click: () => navigateTo('settings') },
+        }),
+      );
+    } else {
+      syncBarActions.appendChild(
+        el('button', {
+          id: 'inbox-sync-btn',
+          type: 'button',
+          className: 'btn btn-primary btn-xs',
+          text: 'Sync Inbox',
+          on: {
+            click: async (e) => {
+              const btn = e.currentTarget;
+              btn.disabled = true;
+              btn.textContent = 'Syncing & analyzing…';
+              try {
+                const res = await apiPost('/api/inbox/sync', {});
+                const snap = res.snapshotStatus;
+                showFeedback(
+                  'success',
+                  `Synced Inbox (${snap?.messagesSynced ?? 0} emails loaded, ${snap?.messagesAnalyzed ?? 0} analyzed). Read-only — nothing sent.`,
+                );
+                await renderInbox(container, ctx, null);
+              } catch (err) {
+                showFeedback('error', err.message);
+                btn.disabled = false;
+                btn.textContent = 'Sync Inbox';
+              }
+            },
+          },
+        }),
+      );
+      if (unanalyzedCount > 0) {
+        syncBarActions.appendChild(
+          el('button', {
+            id: 'inbox-analyze-batch-btn',
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            text: `Analyze Next ${Math.min(10, unanalyzedCount)}`,
+            on: {
+              click: async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = 'Analyzing batch…';
+                try {
+                  const res = await apiPost('/api/inbox/analyze-batch', { limit: 10 });
+                  showFeedback(
+                    res.rateLimited ? 'warning' : 'success',
+                    res.rateLimited
+                      ? `Analyzed ${res.analyzedCount} emails before hitting rate limit (${res.remainingUnanalyzed} remaining).`
+                      : `Analyzed ${res.analyzedCount} emails with Hazel (${res.remainingUnanalyzed} remaining).`,
+                  );
+                  await renderInbox(container, ctx, state.selectedMessageId);
+                } catch (err) {
+                  showFeedback('error', err.message);
+                  btn.disabled = false;
+                  btn.textContent = `Analyze Next ${Math.min(10, unanalyzedCount)}`;
+                }
+              },
+            },
+          }),
+        );
+      }
+      if (hasMore) {
+        syncBarActions.appendChild(
+          el('button', {
+            id: 'inbox-load-more-btn',
+            type: 'button',
+            className: 'btn btn-ghost btn-xs',
+            text: 'Load Older Emails',
+            on: {
+              click: async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = 'Loading older…';
+                try {
+                  const res = await apiPost('/api/inbox/sync', { loadMore: true, analyzeBatchLimit: 5 });
+                  showFeedback(
+                    'success',
+                    `Loaded older Inbox emails (${res.snapshotStatus?.messagesSynced ?? 0} total synced).`,
+                  );
+                  await renderInbox(container, ctx, state.selectedMessageId);
+                } catch (err) {
+                  showFeedback('error', err.message);
+                  btn.disabled = false;
+                  btn.textContent = 'Load Older Emails';
+                }
+              },
+            },
+          }),
+        );
+      }
+    }
+
+    root.appendChild(
+      el(
+        'div',
+        { className: 'card card-compact row-between' },
+        el(
+          'div',
+          {},
+          el('strong', { text: gmailConnected ? 'Connected Gmail Inbox (Read-Only)' : 'Gmail Inbox' }),
+          el('div', { className: 'priority-row-meta', text: scopeText }),
+        ),
+        syncBarActions,
+      ),
+    );
+  }
 
   // Toolbar: Search + Quick Segmented Filter + Category & Priority Selects
   const searchInput = el('input', {
@@ -411,6 +670,7 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
 
   const quickTabs = [
     { key: 'all', label: 'All' },
+    { key: 'unread', label: 'Unread' },
     { key: 'attention', label: 'Needs Attention' },
     { key: 'reply', label: 'Needs Reply' },
     { key: 'security', label: 'Safety Warnings' },
@@ -496,7 +756,7 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
     segmented,
     catSelect,
     prioSelect,
-    badge(`${items.length} sample ${items.length === 1 ? 'email' : 'emails'}`, 'neutral'),
+    badge(`${items.length} ${items.length === 1 ? 'email' : 'emails'}`, 'neutral'),
   );
   root.appendChild(toolbar);
 
@@ -552,7 +812,12 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
     const prio = formatPriority(item.ai.priority);
 
     const pillLine = el('div', { className: 'row-wrap' });
-    pillLine.appendChild(badge(formatCategory(item.ai.category), 'neutral'));
+    if (item.isUnread) {
+      pillLine.appendChild(badge('Unread', 'brand'));
+    }
+    if (item.ai.status !== 'not_analyzed') {
+      pillLine.appendChild(badge(formatCategory(item.ai.category), 'neutral'));
+    }
     if (isSecurity) {
       pillLine.appendChild(badge('Safety warning', 'danger', 'shield'));
     } else if (item.ai.priority === 'critical' || item.ai.priority === 'high') {
@@ -563,11 +828,16 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
       pillLine.appendChild(badge(ds.label, ds.tone));
     }
 
+    const previewCopy =
+      item.ai.status === 'not_analyzed'
+        ? item.preview || 'Open this email to read or ask Hazel to summarize it.'
+        : formatEmailSummaryForUser(item.ai.summary || item.preview, isSecurity);
+
     const rowBtn = el(
       'button',
       {
         type: 'button',
-        className: `queue-item ${isSelected ? 'selected' : ''} ${isSecurity ? 'queue-item-danger' : ''}`,
+        className: `queue-item ${isSelected ? 'selected' : ''} ${item.isUnread ? 'queue-item-unread' : ''} ${isSecurity ? 'queue-item-danger' : ''}`,
         attrs: {
           'data-message-id': item.id,
           'aria-current': isSelected ? 'true' : null,
@@ -587,13 +857,18 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
       el(
         'div',
         { className: 'queue-item-top' },
-        el('span', { className: 'queue-item-sender', text: sender.name }),
+        el(
+          'span',
+          { className: 'queue-item-sender' },
+          item.isUnread ? el('span', { className: 'unread-dot', attrs: { 'aria-hidden': 'true' } }) : null,
+          sender.name,
+        ),
         el('span', { text: formatShortDate(item.receivedAt) }),
       ),
       el('div', { className: 'queue-item-subject', text: item.subject }),
       el('div', {
         className: 'queue-item-preview',
-        text: formatEmailSummaryForUser(item.ai.summary || item.preview, isSecurity),
+        text: previewCopy,
       }),
       pillLine,
     );

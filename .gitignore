@@ -14,6 +14,7 @@ credentials.json
 token.json
 client_secret*.json
 oauth*.json
+*.enc.json
 *.pem
 *.key
 *.p12
@@ -25,6 +26,9 @@ oauth*.json
 *.sqlite-wal
 *.sqlite-shm
 *.db
+
+# Playwright MCP temporary artifacts
+.playwright-mcp/
 
 # Logs
 *.log

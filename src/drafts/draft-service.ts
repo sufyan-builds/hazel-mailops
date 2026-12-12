@@ -317,24 +317,30 @@ export class EmailDraftingService {
     }
 
     if (intel.status === 'needs_review') {
-      this.draftStore.appendDraftAudit({
-        idempotencyKey: sourceIdempotencyKey,
-        runId: draftId,
-        emailId: email.id,
-        attempt: 1,
-        eventType: 'draft_validation_failed',
-        outcome: 'low_confidence_or_uncertain',
-        details: {
-          draftId,
-          confidence: intel.result.confidence,
-          confidenceTier: intel.confidenceTier,
+      const canProceedWithHumanReview =
+        input.allowUncertainExplicitDraft === true &&
+        intel.result.confidence >= 0.6 &&
+        intel.result.suggestedNextAction !== 'no_response_required';
+      if (!canProceedWithHumanReview) {
+        this.draftStore.appendDraftAudit({
+          idempotencyKey: sourceIdempotencyKey,
+          runId: draftId,
+          emailId: email.id,
+          attempt: 1,
+          eventType: 'draft_validation_failed',
+          outcome: 'low_confidence_or_uncertain',
+          details: {
+            draftId,
+            confidence: intel.result.confidence,
+            confidenceTier: intel.confidenceTier,
+            reasons: intel.reviewReasons,
+          },
+        });
+        return {
+          outcome: 'review_required',
           reasons: intel.reviewReasons,
-        },
-      });
-      return {
-        outcome: 'review_required',
-        reasons: intel.reviewReasons,
-      };
+        };
+      }
     }
 
     // 5. Respect deterministic policy gate & non-replyable categories
@@ -354,7 +360,17 @@ export class EmailDraftingService {
       return { outcome: 'review_required', reasons };
     }
 
-    const triageRec = mapIntelligenceToTriageRecommendation(email, intel);
+    const intelForPolicy =
+      intel.status === 'needs_review' && input.allowUncertainExplicitDraft === true
+        ? {
+            status: 'ok' as const,
+            result: intel.result,
+            confidenceTier: 'medium' as const,
+            reviewRequired: false,
+            reviewReasons: intel.reviewReasons,
+          }
+        : intel;
+    const triageRec = mapIntelligenceToTriageRecommendation(email, intelForPolicy);
     const policy = evaluateAction(email, triageRec, 'draft_reply');
     if (policy.verdict === 'block') {
       this.draftStore.appendDraftAudit({
@@ -857,7 +873,11 @@ export class EmailDraftingService {
       return { outcome: 'failed', error: intel.error, timedOut: intel.timedOut };
     }
 
-    if (intel.status !== 'ok') {
+    const allowNeedsReviewRevision =
+      intel.status === 'needs_review' &&
+      input.allowUncertainExplicitDraft === true &&
+      intel.result.confidence >= 0.6;
+    if (intel.status !== 'ok' && !allowNeedsReviewRevision) {
       this.draftStore.appendDraftAudit({
         idempotencyKey: existing.draft.sourceIdempotencyKey,
         runId: existing.draft.draftId,

@@ -62,11 +62,14 @@ export interface RuntimeSafetyConfig {
   readonly geminiMaxOutputTokens: number;
   readonly geminiMaxRetries: number;
   readonly geminiMaxConcurrency: number;
-  readonly gmailProvider: 'mock';
+  readonly gmailProvider: 'mock' | 'gmail';
   readonly gmailPageSize: number;
   readonly gmailMaxPages: number;
   readonly gmailMaxMessages: number;
   readonly gmailScope: GmailOAuthScope;
+  readonly gmailCredentialsPath?: string;
+  readonly gmailTokenPath?: string;
+  readonly gmailOAuthRedirectUri?: string;
 }
 
 const STRICT_BOOL_TRUE = new Set(['true', '1']);
@@ -134,11 +137,14 @@ const RuntimeConfigSchema = z
     geminiMaxOutputTokens: z.number().int().min(128).max(4_096),
     geminiMaxRetries: z.number().int().min(0).max(3),
     geminiMaxConcurrency: z.number().int().min(1).max(5),
-    gmailProvider: z.enum(['mock']),
+    gmailProvider: z.enum(['mock', 'gmail']),
     gmailPageSize: z.number().int().min(1).max(100),
     gmailMaxPages: z.number().int().min(1).max(100),
     gmailMaxMessages: z.number().int().min(1).max(500),
     gmailScope: z.enum(ALLOWED_READONLY_GMAIL_SCOPES),
+    gmailCredentialsPath: z.string().trim().min(1).optional(),
+    gmailTokenPath: z.string().trim().min(1).optional(),
+    gmailOAuthRedirectUri: z.string().trim().min(1).optional(),
   })
   .strict()
   .superRefine((cfg, ctx) => {
@@ -269,6 +275,9 @@ export function loadRuntimeConfig(env: EnvRecord = process.env): RuntimeSafetyCo
       max: 500,
     }),
     gmailScope: rawGmailScope,
+    ...(env.GMAIL_CREDENTIALS_PATH?.trim() ? { gmailCredentialsPath: env.GMAIL_CREDENTIALS_PATH.trim() } : {}),
+    ...(env.GMAIL_TOKEN_PATH?.trim() ? { gmailTokenPath: env.GMAIL_TOKEN_PATH.trim() } : {}),
+    ...(env.GMAIL_OAUTH_REDIRECT_URI?.trim() ? { gmailOAuthRedirectUri: env.GMAIL_OAUTH_REDIRECT_URI.trim() } : {}),
   };
 
   const parsed = RuntimeConfigSchema.safeParse(candidate);

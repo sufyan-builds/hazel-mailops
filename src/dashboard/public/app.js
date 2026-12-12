@@ -74,11 +74,24 @@ function updateShellMeta(overviewData) {
 
   const mode = overviewData.mode;
   const aiStatus = overviewData.aiStatus;
+  const gmailAuth = overviewData.gmailAuth;
   if (mode) {
     const headerLabel = document.getElementById('header-mode-label');
     const sideTitle = document.getElementById('sidebar-mode-title');
     const sideSub = document.getElementById('sidebar-mode-sub');
-    if (mode.gmailMode === 'mock' && mode.aiMode === 'live') {
+    if (mode.gmailMode === 'live') {
+      const connected = gmailAuth?.state === 'authenticated';
+      if (connected) {
+        const who = gmailAuth?.accountEmailMasked || 'Read-only';
+        if (headerLabel) headerLabel.textContent = 'Gmail Connected (Read-Only) • No Emails Sent';
+        if (sideTitle) sideTitle.textContent = 'Gmail Connected';
+        if (sideSub) sideSub.textContent = `${who} • Nothing is sent`;
+      } else {
+        if (headerLabel) headerLabel.textContent = 'Gmail Not Connected • Read-Only Mode';
+        if (sideTitle) sideTitle.textContent = gmailAuth?.configured ? 'Connect Gmail' : 'Gmail Setup';
+        if (sideSub) sideSub.textContent = 'Open Settings to connect';
+      }
+    } else if (mode.gmailMode === 'mock' && mode.aiMode === 'live') {
       const stateLabel =
         aiStatus?.connectivityState === 'connected_verified'
           ? 'Gemini Connected'
@@ -118,7 +131,7 @@ const viewContext = {
 
 async function renderRoute({ forceFullRender = false } = {}) {
   const parsed = parseHash(window.location.hash);
-  const { view, itemId } = parsed;
+  const { view, itemId, query } = parsed;
 
   state.view = view;
   updateHeaderAndNav(view);
@@ -161,7 +174,7 @@ async function renderRoute({ forceFullRender = false } = {}) {
     } else if (view === 'security') {
       await renderSecurity(main, viewContext);
     } else if (view === 'settings') {
-      await renderSettings(main, viewContext);
+      await renderSettings(main, viewContext, query);
     }
 
     if (reqId !== routeSeq) return;

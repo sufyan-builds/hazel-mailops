@@ -13,7 +13,7 @@ export const VIEW_META = {
   },
   inbox: {
     title: 'Inbox',
-    subtitle: 'Read your sample emails, see what Hazel noticed, and draft a reply.',
+    subtitle: 'Read your emails, ask Hazel to summarize what matters, and draft replies safely.',
   },
   drafts: {
     title: 'Review Replies',
@@ -21,7 +21,7 @@ export const VIEW_META = {
   },
   intelligence: {
     title: 'Insights',
-    subtitle: 'See how Hazel sorted your emails, why some matter most, and what details are missing.',
+    subtitle: 'See how Hazel sorted analyzed emails, why some matter most, and what details are missing.',
   },
   activity: {
     title: 'History',
@@ -100,13 +100,18 @@ const AUDIT_EVENT_LABELS = {
   processing_started: { title: 'Started checking email', tone: 'neutral' },
   retry_started: { title: 'Retried email check', tone: 'info' },
   duplicate_detected: { title: 'Skipped already-checked email', tone: 'neutral' },
-  gmail_sync_started: { title: 'Started loading sample inbox', tone: 'neutral' },
+  gmail_sync_started: { title: 'Started syncing inbox', tone: 'neutral' },
   gmail_page_fetched: { title: 'Loaded inbox page', tone: 'neutral' },
   gmail_message_normalized: { title: 'Read email safely', tone: 'neutral' },
   gmail_message_skipped: { title: 'Skipped duplicate email', tone: 'neutral' },
   gmail_provider_retry: { title: 'Retried temporary inbox error', tone: 'attention' },
   gmail_provider_error: { title: 'Could not read from inbox', tone: 'danger' },
-  gmail_sync_completed: { title: 'Finished loading inbox', tone: 'positive' },
+  gmail_sync_completed: { title: 'Finished syncing inbox', tone: 'positive' },
+  gmail_oauth_started: { title: 'Started Gmail sign-in (read-only)', tone: 'info' },
+  gmail_oauth_connected: { title: 'Connected Gmail account (read-only)', tone: 'positive' },
+  gmail_oauth_failed: { title: 'Gmail sign-in did not complete', tone: 'danger' },
+  gmail_oauth_refreshed: { title: 'Refreshed Gmail session securely', tone: 'neutral' },
+  gmail_oauth_disconnected: { title: 'Disconnected Gmail account', tone: 'neutral' },
   ai_analysis_started: { title: 'Started reading email', tone: 'neutral' },
   ai_analysis_completed: { title: 'Finished reading email', tone: 'positive' },
   ai_analysis_failed: { title: 'Stopped safely while reading email', tone: 'danger' },
@@ -223,6 +228,59 @@ export function formatReviewNoteForUser(note) {
     return 'Suspicious hidden instructions were detected in this email.';
   }
   return text;
+}
+
+export function formatGmailAuthState(oauthStatus, gmailMode) {
+  if (gmailMode !== 'live') {
+    return {
+      label: 'Practice mode (sample emails)',
+      tone: 'attention',
+      detail: 'Using built-in sample emails on this computer. Your real Gmail account is not connected.',
+    };
+  }
+  const st = oauthStatus?.state || 'unconfigured';
+  if (st === 'authenticated') {
+    return {
+      label: 'Connected (read-only)',
+      tone: 'positive',
+      detail: oauthStatus.accountEmailMasked
+        ? `Connected to ${oauthStatus.accountEmailMasked} with strictly read-only permission.`
+        : 'Connected to Gmail with strictly read-only permission.',
+    };
+  }
+  if (st === 'unauthenticated') {
+    return {
+      label: 'Ready to connect',
+      tone: 'info',
+      detail: 'Click Connect Gmail to sign in with Google using read-only permission.',
+    };
+  }
+  if (st === 'expired') {
+    return {
+      label: 'Session expired',
+      tone: 'attention',
+      detail: 'Your Gmail sign-in expired. Click Connect Gmail to sign in again.',
+    };
+  }
+  if (st === 'revoked') {
+    return {
+      label: 'Access revoked',
+      tone: 'danger',
+      detail: 'Gmail access was revoked or rejected. Click Connect Gmail to reconnect.',
+    };
+  }
+  if (st === 'error') {
+    return {
+      label: 'Connection issue',
+      tone: 'danger',
+      detail: oauthStatus?.message || 'There was a problem connecting to Gmail. Try again.',
+    };
+  }
+  return {
+    label: 'Setup needed',
+    tone: 'attention',
+    detail: oauthStatus?.message || 'Add your Google OAuth credentials.json file in the project folder to connect Gmail.',
+  };
 }
 
 export function validateReviewerNameClient(raw) {

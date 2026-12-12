@@ -3,18 +3,19 @@
  *
  * Thin, zero-duplication orchestration layer over existing Hazel MailOps services:
  *  - `SqliteMailOpsStore` (single SQLite DB + unified audit log)
- *  - `SqliteMailboxSnapshotStore` (persistent mailbox & AI analysis snapshots — ZERO provider calls on GET!)
+ *  - `SqliteMailboxSnapshotStore` (account-isolated persistent mailbox & AI snapshots — ZERO provider calls on GET!)
  *  - `SqliteExternalDraftLedger` (atomic pre-write approval revalidation & external-sync idempotency ledger)
  *  - `EmailOperationsPipeline` (HazelJS AgentRuntime + deterministic policy gate)
- *  - `GmailMailboxService` + `MockGmailProvider` (strictly read-only mock mailbox)
- *  - `EmailIntelligenceService` + `MockEmailIntelligenceProvider` (offline mock AI)
+ *  - `GmailMailboxService` + `MockGmailProvider` or strictly read-only `LiveGmailMailboxProvider`
+ *  - `EmailIntelligenceService` + `MockEmailIntelligenceProvider` or `GeminiEmailIntelligenceProvider`
  *  - `EmailDraftingService` (strict draft validation, versioning, and explicit human approval)
  *
- * Performance & Security Invariants (Phase 7B-0):
+ * Performance & Security Invariants:
  *  - Dashboard `GET` endpoints read strictly from persisted SQLite snapshots and NEVER
  *    invoke `GmailMailboxProvider` or `EmailIntelligenceProvider`.
- *  - Snapshot synchronization and analysis are explicit, bounded, single-flight operations
- *    that persist partial errors honestly instead of silently reporting success.
+ *  - Live Gmail synchronization NEVER automatically triggers Gemini across the inbox;
+ *    real emails are analyzed ONLY on explicit user request (`analyzeInboxMessage` / `generateDraftForMessage`).
+ *  - Strict account/tenant isolation prevents cross-account or mock/live snapshot leakage.
  *  - Runtime safety configuration (`DRY_RUN`, `ALLOW_EXTERNAL_WRITES`, `allowEmailSending: false`)
  *    is loaded centrally and surfaced truthfully.
  */
@@ -46,14 +47,23 @@ import {
   type GenerateDraftOutcome,
 } from '../drafts/types';
 import { GmailProviderError, normalizeProviderError } from '../gmail/errors';
+import { isLiveGmailMailboxProvider } from '../gmail/live-provider';
 import { GmailMailboxService } from '../gmail/mailbox-service';
-import { MockGmailProvider } from '../gmail/mock-provider';
+import type {
+  GmailAuthStatus,
+  GmailDisconnectResult,
+  GmailOAuthAuthorizer,
+  GmailTokenStore,
+} from '../gmail/oauth';
+import { createGmailRuntime } from '../gmail/provider-factory';
 import type {
   GmailMailboxMetadata,
+  GmailMailboxProvider,
   GmailSyncResult,
   NormalizedGmailMessage,
 } from '../gmail/types';
 import {
+  DEFAULT_ACCOUNT_KEY,
   SqliteMailboxSnapshotStore,
   type PersistedMailboxSyncState,
 } from '../persistence/mailbox-snapshot-store';
@@ -61,6 +71,7 @@ import {
   computeContentHash,
   computeIdempotencyKey,
   redactErrorMessage,
+  redactSensitiveText,
 } from '../persistence/redact';
 import { DEFAULT_DB_PATH, SqliteMailOpsStore } from '../persistence/sqlite-store';
 import type { AuditEvent, AuditEventType } from '../persistence/types';
@@ -82,6 +93,11 @@ const AI_ADVISORY_NOTICE =
   'AI analysis is advisory only — recommendations never authorize actions or bypass human approval.';
 const LOCAL_DRAFT_NOTICE =
   'Locally persisted draft ONLY. Approving records an immutable local decision and never writes to Gmail or sends an email.';
+const UNAUTHENTICATED_LIVE_ACCOUNT_KEY = 'gmail:unauthenticated';
+const LIVE_MESSAGE_FETCH_CONCURRENCY = 4;
+const DEFAULT_LIVE_AUTO_ANALYZE_BATCH = 10;
+const MAX_DISPLAY_BODY_CHARS = 20_000;
+const MAX_THREADS_HYDRATED_PER_SYNC = 10;
 
 /**
  * Pipeline approval provider used during dashboard mock-inbox sync.
@@ -153,13 +169,33 @@ function matchesAuditScope(eventType: AuditEventType, scope: AuditLogScope): boo
 function fallbackNotAnalyzedOutcome(): EmailIntelligenceOutcome {
   return {
     status: 'failed',
-    error: 'Message has not been analyzed yet. Trigger an explicit inbox sync to run analysis.',
+    error: 'This email has not been analyzed yet. Click "Analyze This Email" to ask Hazel for a summary and suggestions.',
     timedOut: false,
     providerName: 'not-analyzed',
     processingTimeMs: 0,
     reviewRequired: true,
-    reviewReasons: ['Message has not been analyzed yet; run explicit sync to generate AI triage.'],
+    reviewReasons: ['This email has not been analyzed yet.'],
   };
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+
+  async function runWorker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
 }
 
 export interface DashboardServiceOptions {
@@ -167,8 +203,16 @@ export interface DashboardServiceOptions {
   dbPath?: string;
   /** Optional injected store (caller owns lifecycle if provided). */
   store?: SqliteMailOpsStore;
-  /** Optional injected mock Gmail provider (for tests). */
-  gmailProvider?: MockGmailProvider;
+  /** Optional injected Gmail provider (mock or live; used in tests). */
+  gmailProvider?: GmailMailboxProvider;
+  /** Optional injected Gmail OAuth authorizer (used in tests). */
+  gmailOAuth?: GmailOAuthAuthorizer;
+  /** Optional active localhost OAuth callback URI. */
+  callbackUri?: string;
+  /** Optional injected encrypted/memory token store (used in tests). */
+  tokenStore?: GmailTokenStore;
+  /** Optional injected fetch implementation for Gmail OAuth/API (used in tests). */
+  gmailFetchImpl?: typeof fetch;
   /** Optional injected AI provider (defaults to runtimeConfig.aiProvider: mock or gemini). */
   aiProvider?: EmailIntelligenceProvider;
   /** Optional AI intelligence config overrides. */
@@ -178,7 +222,7 @@ export interface DashboardServiceOptions {
   /**
    * When true (default in offline mock mode only), `startDashboardServer` seeds initial
    * SQLite snapshots once if the snapshot table is empty. Set `false` to enforce strictly
-   * empty state until explicit `POST /api/inbox/sync` (always `false` for future live mode).
+   * empty state until explicit `POST /api/inbox/sync` (always `false` for live Gmail mode).
    */
   bootstrapMockSnapshots?: boolean;
 }
@@ -231,15 +275,33 @@ export class DashboardService {
       approvalTimeoutMs: this.runtimeConfig.approvalTimeoutMs,
     });
 
-    const gmailProvider = opts.gmailProvider ?? new MockGmailProvider();
+    const gmailRuntime = opts.gmailProvider
+      ? {
+          provider: opts.gmailProvider,
+          oauth: opts.gmailOAuth,
+        }
+      : createGmailRuntime({
+          runtimeConfig: this.runtimeConfig,
+          callbackUri: opts.callbackUri,
+          tokenStore: opts.tokenStore,
+          fetchImpl: opts.gmailFetchImpl,
+        });
+
     this.mailbox = new GmailMailboxService({
-      provider: gmailProvider,
+      provider: gmailRuntime.provider,
+      oauth: opts.gmailOAuth ?? gmailRuntime.oauth,
       pipeline: this.pipeline,
       config: {
-        pageSize: 25,
+        pageSize:
+          gmailRuntime.provider.mode === 'live'
+            ? Math.min(Math.max(this.runtimeConfig.gmailPageSize, 25), 50)
+            : 25,
         maxPages: Math.min(this.runtimeConfig.gmailMaxPages, 10),
         maxMessages: Math.min(this.runtimeConfig.gmailMaxMessages, 100),
-        retryBaseDelayMs: 5,
+        maxBodyChars: MAX_DISPLAY_BODY_CHARS,
+        requestTimeoutMs: gmailRuntime.provider.mode === 'live' ? 15_000 : 5_000,
+        retryBaseDelayMs: gmailRuntime.provider.mode === 'live' ? 150 : 5,
+        ...(gmailRuntime.provider.mode === 'live' ? { labelIds: ['INBOX'] } : {}),
       },
     });
 
@@ -268,24 +330,224 @@ export class DashboardService {
     }
   }
 
-  /**
-   * Seeds SQLite snapshots ONCE at server startup in offline mock mode if empty.
-   * When a live AI provider (e.g. Gemini) is active, seeds ONLY mock mailbox messages
-   * without invoking live AI calls on startup — AI analysis runs only on explicit action.
-   */
-  async ensureInitialMockSnapshotIfConfigured(): Promise<void> {
-    if (!this.bootstrapMockSnapshots) return;
-    if (this.snapshotStore.hasMessages()) return;
-    await this.refreshMailboxSnapshot({ analyze: this.aiProvider.mode === 'mock' });
+  private async resolveActiveAccountKey(providedStatus?: GmailAuthStatus): Promise<{
+    accountKey: string;
+    oauthStatus: GmailAuthStatus;
+  }> {
+    const oauthStatus = providedStatus ?? (await this.mailbox.getAuthStatus());
+    if (this.mailbox.provider.mode === 'mock') {
+      return { accountKey: DEFAULT_ACCOUNT_KEY, oauthStatus };
+    }
+    if (oauthStatus.state === 'authenticated' && oauthStatus.accountKey) {
+      return { accountKey: oauthStatus.accountKey, oauthStatus };
+    }
+    return { accountKey: UNAUTHENTICATED_LIVE_ACCOUNT_KEY, oauthStatus };
+  }
+
+  private recordAuditSafe(
+    eventType: AuditEventType,
+    details: Record<string, unknown>,
+    emailId = 'gmail-oauth',
+  ): void {
+    try {
+      this.store.appendAuditEvent({
+        runId: `oauth_${randomUUID().slice(0, 12)}`,
+        attempt: 1,
+        eventType,
+        emailId,
+        idempotencyKey: null,
+        details,
+      });
+    } catch {
+      /* never fail OAuth/UI flow on auxiliary audit write */
+    }
   }
 
   /**
-   * Explicit, bounded, single-flight snapshot synchronization and AI analysis operation.
-   * Persists normalized messages, mailbox metadata, and AI analyses into SQLite and records
-   * partial or fatal errors honestly (never marks incomplete runs as `completed`).
+   * Seeds SQLite snapshots ONCE at server startup in offline mock mode if empty.
+   * When live Gmail OR live Gemini is active, never makes live API calls on startup.
+   */
+  async ensureInitialMockSnapshotIfConfigured(): Promise<void> {
+    if (!this.bootstrapMockSnapshots) return;
+    if (this.snapshotStore.hasMessages(DEFAULT_ACCOUNT_KEY)) return;
+    await this.refreshMailboxSnapshot({ analyze: this.aiProvider.mode === 'mock' });
+  }
+
+  /* --------------------------------------------------------------------------
+   * Gmail OAuth Connect / Callback / Disconnect / Status (strictly read-only)
+   * -------------------------------------------------------------------------- */
+
+  async getGmailStatus(): Promise<{
+    mode: 'mock' | 'live';
+    providerName: string;
+    readOnly: true;
+    oauthStatus: GmailAuthStatus;
+    snapshotStatus: PersistedMailboxSyncState;
+  }> {
+    const { accountKey, oauthStatus } = await this.resolveActiveAccountKey();
+    return {
+      mode: this.mailbox.provider.mode,
+      providerName: this.mailbox.provider.name,
+      readOnly: true,
+      oauthStatus,
+      snapshotStatus: this.snapshotStore.getSyncState(accountKey),
+    };
+  }
+
+  async initiateGmailConnect(): Promise<{
+    authorizationUrl: string;
+    redirectUri: string;
+    scopes: readonly string[];
+    expiresAtIso: string;
+  }> {
+    const status = await this.mailbox.getAuthStatus();
+    if (this.mailbox.provider.mode !== 'live') {
+      throw new GmailProviderError({
+        code: 'UNCONFIGURED',
+        providerName: this.mailbox.provider.name,
+        message:
+          'Practice mode is active. Set MAILOPS_GMAIL_PROVIDER=gmail in .env and add credentials.json to connect a real Gmail account.',
+      });
+    }
+    if (!status.configured) {
+      throw new GmailProviderError({
+        code: 'UNCONFIGURED',
+        providerName: this.mailbox.provider.name,
+        message:
+          status.message ||
+          'Google OAuth credentials are not configured yet. Save credentials.json in the project folder and restart Hazel.',
+      });
+    }
+    if (status.redirectUriCompatible === false) {
+      throw new GmailProviderError({
+        code: 'UNCONFIGURED',
+        providerName: this.mailbox.provider.name,
+        message:
+          status.compatibilityWarning ||
+          `Redirect URI ${status.redirectUri ?? ''} is not registered in your Google Cloud OAuth client.`,
+      });
+    }
+
+    this.recordAuditSafe('gmail_oauth_started', {
+      provider: this.mailbox.provider.name,
+      clientType: status.clientType ?? 'unknown',
+      redirectUri: status.redirectUri ?? '',
+      readOnly: true,
+    });
+
+    const init = await this.mailbox.oauth.initiateAuthorization();
+    return {
+      authorizationUrl: init.authorizationUrl,
+      redirectUri: status.redirectUri ?? '',
+      scopes: init.scopes,
+      expiresAtIso: init.expiresAtIso,
+    };
+  }
+
+  async completeGmailOAuthCallback(input: {
+    code?: string | null;
+    state?: string | null;
+    error?: string | null;
+    errorDescription?: string | null;
+  }): Promise<
+    | { ok: true; status: GmailAuthStatus }
+    | { ok: false; code: string; message: string }
+  > {
+    if (input.error) {
+      const safeErr = redactSensitiveText(input.error, 60);
+      const userMsg =
+        safeErr === 'access_denied'
+          ? 'Google sign-in was cancelled. No Gmail access was granted.'
+          : `Google sign-in did not complete (${safeErr}).`;
+      this.recordAuditSafe('gmail_oauth_failed', {
+        reason: safeErr,
+      });
+      return { ok: false, code: safeErr === 'access_denied' ? 'access_denied' : 'oauth_error', message: userMsg };
+    }
+
+    if (!input.code || !input.state) {
+      this.recordAuditSafe('gmail_oauth_failed', { reason: 'missing_code_or_state' });
+      return {
+        ok: false,
+        code: 'invalid_callback',
+        message: 'OAuth callback was missing required authorization parameters. Please try Connect Gmail again.',
+      };
+    }
+
+    try {
+      const status = await this.mailbox.oauth.handleCallback({
+        code: input.code,
+        state: input.state,
+      });
+      this.recordAuditSafe('gmail_oauth_connected', {
+        accountEmailMasked: status.accountEmailMasked ?? '(connected)',
+        accountKey: status.accountKey ?? 'unknown',
+        scopes: status.scopes,
+        readOnly: true,
+      });
+      return { ok: true, status };
+    } catch (err) {
+      const norm = normalizeProviderError(err, 'gmail-oauth');
+      this.recordAuditSafe('gmail_oauth_failed', {
+        errorCode: norm.code,
+        reason: norm.message,
+      });
+      const shortCode =
+        norm.code === 'PERMISSION_DENIED'
+          ? 'scope_rejected'
+          : norm.code === 'TIMEOUT'
+            ? 'timeout'
+            : 'auth_failed';
+      return { ok: false, code: shortCode, message: norm.message };
+    }
+  }
+
+  async disconnectGmail(opts: { clearLocalCache?: boolean } = {}): Promise<{
+    disconnect: GmailDisconnectResult;
+    oauthStatus: GmailAuthStatus;
+    cacheCleared: boolean;
+  }> {
+    const before = await this.resolveActiveAccountKey();
+    const disconnect = await this.mailbox.oauth.disconnect({ revokeRemote: true });
+
+    let cacheCleared = false;
+    if (opts.clearLocalCache && before.accountKey.startsWith('gmail:') && before.accountKey !== UNAUTHENTICATED_LIVE_ACCOUNT_KEY) {
+      this.snapshotStore.clearAccount(before.accountKey);
+      cacheCleared = true;
+    }
+
+    const oauthStatus = await this.mailbox.getAuthStatus();
+    this.recordAuditSafe('gmail_oauth_disconnected', {
+      remoteRevocationAttempted: disconnect.remoteRevocationAttempted,
+      remoteRevocationSucceeded: disconnect.remoteRevocationSucceeded,
+      localTokensCleared: disconnect.localTokensCleared,
+      cacheCleared,
+    });
+    return { disconnect, oauthStatus, cacheCleared };
+  }
+
+  /* --------------------------------------------------------------------------
+   * Explicit Mailbox Synchronization (Bounded Full + Incremental history.list)
+   * -------------------------------------------------------------------------- */
+
+  /**
+   * Explicit, bounded, single-flight snapshot synchronization operation.
+   * Persists normalized messages, mailbox metadata, pagination cursor, and bounded AI analyses into SQLite.
+   *
+   * Cost & privacy safeguard:
+   *  - NEVER invoked on passive GET requests or dashboard startup for live providers.
+   *  - After explicit sync in live mode, analyzes ONLY a bounded, resumable batch of
+   *    newly synced / unanalyzed emails (default 10; 0 to skip), prioritizing new & unread
+   *    personal emails first and never re-analyzing already cached emails.
    */
   async refreshMailboxSnapshot(
-    opts: { analyze?: boolean; forceReanalyze?: boolean } = {},
+    opts: {
+      analyze?: boolean;
+      analyzeBatchLimit?: number;
+      forceReanalyze?: boolean;
+      fullSync?: boolean;
+      loadMore?: boolean;
+    } = {},
   ): Promise<PersistedMailboxSyncState> {
     if (this.inFlightSnapshotRefresh) {
       return this.inFlightSnapshotRefresh;
@@ -298,121 +560,411 @@ export class DashboardService {
     return run;
   }
 
-  private async executeSnapshotRefresh(opts: {
-    analyze?: boolean;
-    forceReanalyze?: boolean;
-  }): Promise<PersistedMailboxSyncState> {
-    const syncId = `snap_${randomUUID().slice(0, 12)}`;
-    const startedAt = new Date().toISOString();
-    const shouldAnalyze = opts.analyze !== false;
+  private rankUnanalyzedPriority(msg: NormalizedGmailMessage, newlyFetchedIds: ReadonlySet<string>): number {
+    if (newlyFetchedIds.has(msg.id)) return 0;
+    const isPromoOrSocial =
+      msg.labels.includes('CATEGORY_PROMOTIONS') || msg.labels.includes('CATEGORY_SOCIAL');
+    if (msg.isUnread && !isPromoOrSocial) return 1;
+    if (msg.isUnread) return 2;
+    if (!isPromoOrSocial) return 3;
+    return 4;
+  }
 
-    this.snapshotStore.saveSyncState({
-      ...this.snapshotStore.getSyncState(),
-      state: 'syncing',
-      lastSyncId: syncId,
-      lastErrorCode: null,
-      lastErrorMessage: null,
+  private async runBoundedAiAnalysisBatch(params: {
+    accountKey: string;
+    syncId: string;
+    limit: number;
+    newlyFetchedIds?: ReadonlySet<string>;
+    forceReanalyze?: boolean;
+  }): Promise<{
+    analyzedCount: number;
+    skippedCached: number;
+    failedCount: number;
+    rateLimited: boolean;
+    lastErrorCode: string | null;
+    lastErrorMessage: string | null;
+  }> {
+    if (params.limit <= 0) {
+      return {
+        analyzedCount: 0,
+        skippedCached: 0,
+        failedCount: 0,
+        rateLimited: false,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+      };
+    }
+
+    const allMessages = this.snapshotStore
+      .listMessages(500, params.accountKey)
+      .filter((m) => this.mailbox.provider.mode !== 'live' || m.labels.length === 0 || m.labels.includes('INBOX'));
+    const existingAnalyses = this.snapshotStore.listAnalysesMap(params.accountKey);
+    const preferred = params.newlyFetchedIds ?? new Set<string>();
+
+    let skippedCached = 0;
+    const candidates: NormalizedGmailMessage[] = [];
+    for (const msg of allMessages) {
+      const contentHash = computeContentHash(msg);
+      const existing = existingAnalyses.get(msg.id);
+      if (
+        !params.forceReanalyze &&
+        existing &&
+        existing.contentHash === contentHash &&
+        existing.outcome.status !== 'failed'
+      ) {
+        skippedCached++;
+        continue;
+      }
+      candidates.push(msg);
+    }
+
+    candidates.sort((a, b) => {
+      const rankDiff = this.rankUnanalyzedPriority(a, preferred) - this.rankUnanalyzedPriority(b, preferred);
+      if (rankDiff !== 0) return rankDiff;
+      return (b.receivedAt ?? '').localeCompare(a.receivedAt ?? '');
     });
 
+    const batch = candidates.slice(0, params.limit);
+    let analyzedCount = 0;
+    let failedCount = 0;
+    let rateLimited = false;
+    let lastErrorCode: string | null = null;
+    let lastErrorMessage: string | null = null;
+
+    const concurrency =
+      this.aiProvider.mode === 'live'
+        ? Math.min(Math.max(this.runtimeConfig.geminiMaxConcurrency, 1), 2)
+        : 1;
+
+    await mapWithConcurrency(batch, concurrency, async (msg) => {
+      if (rateLimited) return;
+      const contentHash = computeContentHash(msg);
+      try {
+        const outcome = await this.intelligence.analyze(msg, `${params.syncId}-${msg.id}`);
+        const scan = scanForInjection(msg.subject, msg.body, msg.from);
+        const warnings = [
+          ...scan.matches,
+          ...(outcome.status === 'rejected_security'
+            ? outcome.matches.filter((m) => !scan.matches.includes(m))
+            : []),
+        ];
+        this.snapshotStore.upsertAnalysis(msg.id, contentHash, outcome, warnings, params.accountKey);
+        if (outcome.status === 'failed') {
+          failedCount++;
+          lastErrorCode = outcome.timedOut ? 'AI_TIMEOUT' : 'AI_PROVIDER_ERROR';
+          lastErrorMessage = outcome.error;
+          if (/rate limit|quota|429/i.test(outcome.error)) {
+            rateLimited = true;
+          }
+        } else {
+          analyzedCount++;
+        }
+      } catch (err) {
+        failedCount++;
+        lastErrorCode = 'AI_PROVIDER_ERROR';
+        lastErrorMessage = redactErrorMessage(err, 220);
+        if (/rate limit|quota|429/i.test(lastErrorMessage)) {
+          rateLimited = true;
+        }
+      }
+    });
+
+    return {
+      analyzedCount,
+      skippedCached,
+      failedCount,
+      rateLimited,
+      lastErrorCode,
+      lastErrorMessage,
+    };
+  }
+
+  private async executeSnapshotRefresh(opts: {
+    analyze?: boolean;
+    analyzeBatchLimit?: number;
+    forceReanalyze?: boolean;
+    fullSync?: boolean;
+    loadMore?: boolean;
+  }): Promise<PersistedMailboxSyncState> {
+    const { accountKey, oauthStatus } = await this.resolveActiveAccountKey();
+    if (this.mailbox.provider.mode === 'live' && oauthStatus.state !== 'authenticated') {
+      throw new GmailProviderError({
+        code: 'AUTH_ERROR',
+        providerName: this.mailbox.provider.name,
+        message:
+          oauthStatus.message ||
+          'Gmail is not connected yet. Click "Connect Gmail" in Settings first.',
+      });
+    }
+
+    const syncId = `snap_${randomUUID().slice(0, 12)}`;
+    const startedAt = new Date().toISOString();
+    const prevSyncState = this.snapshotStore.getSyncState(accountKey);
+    const scopeLabel =
+      this.mailbox.provider.mode === 'live'
+        ? 'Recent Inbox (INBOX)'
+        : 'Sample Inbox (offline practice)';
+
+    const isMockAi = this.aiProvider.mode === 'mock';
+    const analyzeLimit =
+      opts.analyze === false
+        ? 0
+        : opts.analyzeBatchLimit !== undefined
+          ? opts.analyzeBatchLimit
+          : opts.analyze === true
+            ? isMockAi
+              ? 500
+              : DEFAULT_LIVE_AUTO_ANALYZE_BATCH
+            : isMockAi && this.mailbox.provider.mode === 'mock'
+              ? 500
+              : DEFAULT_LIVE_AUTO_ANALYZE_BATCH;
+
+    this.snapshotStore.saveSyncState(
+      {
+        ...prevSyncState,
+        state: 'syncing',
+        lastSyncId: syncId,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        scopeLabel,
+      },
+      accountKey,
+    );
+
+    const prevMeta = this.snapshotStore.getMailboxMetadata(accountKey);
     const fetchedMessages: NormalizedGmailMessage[] = [];
     const failedMessageIds: string[] = [];
     const seenIds = new Set<string>();
     let pagesFetched = 0;
     let lastErrorCode: string | null = null;
     let lastErrorMessage: string | null = null;
+    let fatalListError = false;
+    let latestMeta: GmailMailboxMetadata | null = null;
+    let nextPageTokenToSave: string | null = prevSyncState.nextPageToken ?? null;
 
     try {
-      const meta = await this.mailbox.getMailboxMetadata(syncId);
-      this.snapshotStore.upsertMailboxMetadata(meta);
+      latestMeta = await this.mailbox.getMailboxMetadata(syncId);
+      this.snapshotStore.upsertMailboxMetadata(latestMeta, accountKey);
     } catch (err) {
       const norm = normalizeProviderError(err, this.mailbox.provider.name);
       lastErrorCode = norm.code;
       lastErrorMessage = norm.message;
+      if (norm.code === 'AUTH_ERROR' || norm.code === 'PERMISSION_DENIED') {
+        fatalListError = true;
+      }
     }
 
-    let pageToken: string | undefined;
-    const seenPageTokens = new Set<string>();
     const maxPages = this.mailbox.config.maxPages;
     const maxMessages = this.mailbox.config.maxMessages;
-    let fatalListError = false;
+    let usedIncremental = false;
 
-    try {
-      for (let page = 0; page < maxPages && fetchedMessages.length < maxMessages; page++) {
-        const res = await this.mailbox.listInboxPage(
-          { maxResults: this.mailbox.config.pageSize, pageToken },
-          syncId,
-        );
-        pagesFetched++;
+    // 1. Try incremental Gmail history sync when live provider + previous historyId + existing snapshot
+    if (
+      !fatalListError &&
+      !opts.fullSync &&
+      !opts.loadMore &&
+      isLiveGmailMailboxProvider(this.mailbox.provider) &&
+      prevMeta?.historyId &&
+      this.snapshotStore.hasMessages(accountKey)
+    ) {
+      try {
+        const addedOrChanged = new Set<string>();
+        const deletedIds = new Set<string>();
+        let historyPageToken: string | undefined;
+        let historyExpired = false;
+        let newestHistoryId = latestMeta?.historyId ?? prevMeta.historyId;
 
-        for (const ref of res.messages) {
-          if (fetchedMessages.length >= maxMessages) break;
-          if (seenIds.has(ref.id)) continue;
-          seenIds.add(ref.id);
-          try {
-            const msg = await this.mailbox.fetchMessage(ref.id, syncId);
-            fetchedMessages.push(msg);
-          } catch (err) {
-            const norm = normalizeProviderError(err, this.mailbox.provider.name);
-            failedMessageIds.push(ref.id);
-            lastErrorCode = norm.code;
-            lastErrorMessage = norm.message;
+        for (let page = 0; page < maxPages; page++) {
+          const hist = await this.mailbox.provider.listHistory({
+            startHistoryId: prevMeta.historyId,
+            labelId: 'INBOX',
+            pageToken: historyPageToken,
+            maxResults: this.mailbox.config.pageSize,
+          });
+          pagesFetched++;
+
+          if (hist.expired) {
+            historyExpired = true;
+            break;
           }
+          if (hist.historyId) {
+            newestHistoryId = hist.historyId;
+          }
+          for (const id of hist.addedMessageIds) addedOrChanged.add(id);
+          for (const id of hist.labelChangedMessageIds) addedOrChanged.add(id);
+          for (const id of hist.deletedMessageIds) {
+            deletedIds.add(id);
+            addedOrChanged.delete(id);
+          }
+
+          if (!hist.nextPageToken) break;
+          historyPageToken = hist.nextPageToken;
         }
 
-        if (!res.nextPageToken) break;
-        if (seenPageTokens.has(res.nextPageToken)) {
-          lastErrorCode = 'PAGINATION_ERROR';
-          lastErrorMessage = 'Detected repeated pagination cursor during snapshot refresh.';
+        if (!historyExpired) {
+          usedIncremental = true;
+          if (deletedIds.size > 0) {
+            this.snapshotStore.deleteMessages([...deletedIds], accountKey);
+          }
+          const idsToFetch = [...addedOrChanged].slice(0, maxMessages);
+          if (idsToFetch.length > 0) {
+            await mapWithConcurrency(idsToFetch, LIVE_MESSAGE_FETCH_CONCURRENCY, async (id) => {
+              try {
+                const msg = await this.mailbox.fetchMessage(id, syncId);
+                fetchedMessages.push(msg);
+              } catch (err) {
+                const norm = normalizeProviderError(err, this.mailbox.provider.name);
+                if (norm.code === 'MESSAGE_NOT_FOUND') {
+                  this.snapshotStore.deleteMessages([id], accountKey);
+                  return;
+                }
+                failedMessageIds.push(id);
+                lastErrorCode = norm.code;
+                lastErrorMessage = norm.message;
+              }
+            });
+          }
+          if (latestMeta && newestHistoryId && newestHistoryId !== latestMeta.historyId) {
+            this.snapshotStore.upsertMailboxMetadata(
+              { ...latestMeta, historyId: newestHistoryId },
+              accountKey,
+            );
+          }
+        }
+      } catch (err) {
+        const norm = normalizeProviderError(err, this.mailbox.provider.name);
+        if (norm.code === 'AUTH_ERROR' || norm.code === 'PERMISSION_DENIED') {
+          lastErrorCode = norm.code;
+          lastErrorMessage = norm.message;
           fatalListError = true;
-          break;
         }
-        seenPageTokens.add(res.nextPageToken);
-        pageToken = res.nextPageToken;
+        // Otherwise fall back cleanly to bounded full sync below
       }
-    } catch (err) {
-      const norm = normalizeProviderError(err, this.mailbox.provider.name);
-      lastErrorCode = norm.code;
-      lastErrorMessage = norm.message;
-      fatalListError = true;
     }
 
-    if (fetchedMessages.length > 0) {
-      this.snapshotStore.upsertMessagesBatch(fetchedMessages);
-    }
+    // 2. Bounded inbox sync (initial sync, loadMore older page, mock mode, or expired historyId fallback)
+    if (!fatalListError && !usedIncremental) {
+      let pageToken: string | undefined =
+        opts.loadMore && prevSyncState.nextPageToken ? prevSyncState.nextPageToken : undefined;
+      const seenPageTokens = new Set<string>();
+      const concurrency = this.mailbox.provider.mode === 'live' ? LIVE_MESSAGE_FETCH_CONCURRENCY : 1;
+      const effectiveMaxMessages = opts.loadMore ? Math.min(maxMessages, 25) : maxMessages;
+      const effectiveMaxPages = opts.loadMore ? 2 : maxPages;
+      let finalNextToken: string | null = null;
 
-    let messagesAnalyzed = 0;
-    if (shouldAnalyze && fetchedMessages.length > 0) {
-      const existingAnalyses = this.snapshotStore.listAnalysesMap();
-      for (const msg of fetchedMessages) {
-        const contentHash = computeContentHash(msg);
-        const existing = existingAnalyses.get(msg.id);
-        if (!opts.forceReanalyze && existing && existing.contentHash === contentHash) {
-          messagesAnalyzed++;
-          continue;
-        }
-        try {
-          const outcome = await this.intelligence.analyze(msg, `${syncId}-${msg.id}`);
-          const scan = scanForInjection(msg.subject, msg.body, msg.from);
-          const warnings = [
-            ...scan.matches,
-            ...(outcome.status === 'rejected_security'
-              ? outcome.matches.filter((m) => !scan.matches.includes(m))
-              : []),
-          ];
-          this.snapshotStore.upsertAnalysis(msg.id, contentHash, outcome, warnings);
-          messagesAnalyzed++;
-          if (outcome.status === 'failed') {
-            lastErrorCode = outcome.timedOut ? 'AI_TIMEOUT' : 'AI_PROVIDER_ERROR';
-            lastErrorMessage = outcome.error;
+      try {
+        for (let page = 0; page < effectiveMaxPages && fetchedMessages.length < effectiveMaxMessages; page++) {
+          const res = await this.mailbox.listInboxPage(
+            {
+              maxResults: this.mailbox.config.pageSize,
+              pageToken,
+              ...(this.mailbox.config.labelIds ? { labelIds: this.mailbox.config.labelIds } : {}),
+            },
+            syncId,
+          );
+          pagesFetched++;
+
+          const pageRefs = res.messages.filter((ref) => {
+            if (seenIds.has(ref.id)) return false;
+            seenIds.add(ref.id);
+            return true;
+          });
+          const remainingBudget = effectiveMaxMessages - fetchedMessages.length;
+          const batchRefs = pageRefs.slice(0, Math.max(0, remainingBudget));
+
+          const fetchedBatch = await mapWithConcurrency(batchRefs, concurrency, async (ref) => {
+            try {
+              const msg = await this.mailbox.fetchMessage(ref.id, syncId);
+              return { ok: true as const, msg };
+            } catch (err) {
+              const norm = normalizeProviderError(err, this.mailbox.provider.name);
+              return { ok: false as const, id: ref.id, norm };
+            }
+          });
+
+          for (const item of fetchedBatch) {
+            if (item.ok) {
+              fetchedMessages.push(item.msg);
+            } else {
+              failedMessageIds.push(item.id);
+              lastErrorCode = item.norm.code;
+              lastErrorMessage = item.norm.message;
+            }
           }
-        } catch (err) {
-          failedMessageIds.push(msg.id);
-          lastErrorCode = 'AI_PROVIDER_ERROR';
-          lastErrorMessage = redactErrorMessage(err, 220);
+
+          finalNextToken = res.nextPageToken;
+          if (!res.nextPageToken) break;
+          if (seenPageTokens.has(res.nextPageToken)) {
+            lastErrorCode = 'PAGINATION_ERROR';
+            lastErrorMessage = 'Detected repeated pagination cursor during snapshot refresh.';
+            fatalListError = true;
+            break;
+          }
+          seenPageTokens.add(res.nextPageToken);
+          pageToken = res.nextPageToken;
         }
+        nextPageTokenToSave = finalNextToken;
+      } catch (err) {
+        const norm = normalizeProviderError(err, this.mailbox.provider.name);
+        lastErrorCode = norm.code;
+        lastErrorMessage = norm.message;
+        fatalListError = true;
       }
     }
 
+    // 2b. Hydrate multi-message conversation threads for newly synced live replies (bounded)
+    const extraThreadMessages: NormalizedGmailMessage[] = [];
+    if (!fatalListError && this.mailbox.provider.mode === 'live' && fetchedMessages.length > 0) {
+      const fetchedById = new Set(fetchedMessages.map((m) => m.id));
+      const candidateThreadIds = Array.from(
+        new Set(fetchedMessages.filter((m) => m.threadId && m.threadId !== m.id).map((m) => m.threadId)),
+      ).slice(0, MAX_THREADS_HYDRATED_PER_SYNC);
+
+      if (candidateThreadIds.length > 0) {
+        await mapWithConcurrency(candidateThreadIds, 2, async (tid) => {
+          try {
+            const thread = await this.mailbox.fetchThread(tid, syncId);
+            for (const tm of thread.messages) {
+              if (!fetchedById.has(tm.id)) {
+                fetchedById.add(tm.id);
+                extraThreadMessages.push(tm);
+              }
+            }
+          } catch {
+            /* best-effort thread hydration — never fail inbox sync */
+          }
+        });
+      }
+    }
+
+    if (fetchedMessages.length > 0 || extraThreadMessages.length > 0) {
+      this.snapshotStore.upsertMessagesBatch(
+        [...fetchedMessages, ...extraThreadMessages],
+        accountKey,
+        usedIncremental ? -fetchedMessages.length : 0,
+      );
+    }
+
+    // 3. Bounded automatic AI analysis (prioritizes newly fetched & unread personal emails; skips cached)
+    const newlyFetchedIds = new Set(fetchedMessages.map((m) => m.id));
+    let messagesAnalyzed = 0;
+    if (!fatalListError && analyzeLimit > 0) {
+      const aiBatch = await this.runBoundedAiAnalysisBatch({
+        accountKey,
+        syncId,
+        limit: analyzeLimit,
+        newlyFetchedIds,
+        forceReanalyze: opts.forceReanalyze,
+      });
+      messagesAnalyzed = aiBatch.analyzedCount;
+      if (aiBatch.lastErrorCode && !lastErrorCode) {
+        lastErrorCode = aiBatch.lastErrorCode;
+        lastErrorMessage = aiBatch.lastErrorMessage;
+      }
+    }
+
+    const totalInboxInSnapshot = this.listStoredInboxMessages(accountKey).length;
+    const totalAnalyzedInSnapshot = this.snapshotStore.listAnalysesMap(accountKey).size;
     const finalState: PersistedMailboxSyncState['state'] =
       fatalListError && fetchedMessages.length === 0
         ? 'failed'
@@ -425,23 +977,145 @@ export class DashboardService {
       lastSyncId: syncId,
       lastSyncedAt: startedAt,
       pagesFetched,
-      messagesSynced: fetchedMessages.length,
-      messagesAnalyzed,
+      messagesSynced: totalInboxInSnapshot,
+      messagesAnalyzed: Math.max(messagesAnalyzed, totalAnalyzedInSnapshot),
       failedMessages: failedMessageIds.length,
       failedMessageIds,
       lastErrorCode,
       lastErrorMessage,
+      nextPageToken: nextPageTokenToSave,
+      scopeLabel,
     };
-    this.snapshotStore.saveSyncState(syncState);
+    this.snapshotStore.saveSyncState(syncState, accountKey);
     return syncState;
   }
 
-  private getSnapshotMailboxMetadata(): GmailMailboxMetadata {
-    const persisted = this.snapshotStore.getMailboxMetadata();
-    if (persisted) return persisted;
-    const msgCount = this.snapshotStore.countMessages();
+  private listStoredInboxMessages(accountKey: string): NormalizedGmailMessage[] {
+    const all = this.snapshotStore.listMessages(500, accountKey);
+    if (this.mailbox.provider.mode !== 'live') return all;
+    return all.filter((m) => m.labels.length === 0 || m.labels.includes('INBOX'));
+  }
+
+  /**
+   * Explicit bounded batch analysis (`POST /api/inbox/analyze-batch`).
+   * Analyzes up to `limit` (1..20, default 10) unanalyzed Inbox messages in smart priority
+   * order (unread personal first), skipping already-cached emails.
+   */
+  async analyzeInboxBatch(opts: { limit?: number } = {}): Promise<{
+    analyzedCount: number;
+    skippedCached: number;
+    failedCount: number;
+    rateLimited: boolean;
+    remainingUnanalyzed: number;
+    lastErrorMessage: string | null;
+  }> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const limit = Math.min(Math.max(Math.floor(opts.limit ?? DEFAULT_LIVE_AUTO_ANALYZE_BATCH), 1), 20);
+    const syncId = `batch_${randomUUID().slice(0, 12)}`;
+    const res = await this.runBoundedAiAnalysisBatch({
+      accountKey,
+      syncId,
+      limit,
+    });
+
+    const inboxMsgs = this.listStoredInboxMessages(accountKey);
+    const analyses = this.snapshotStore.listAnalysesMap(accountKey);
+    const remainingUnanalyzed = inboxMsgs.filter((m) => !analyses.has(m.id)).length;
+    const prevState = this.snapshotStore.getSyncState(accountKey);
+    this.snapshotStore.saveSyncState(
+      {
+        ...prevState,
+        messagesAnalyzed: analyses.size,
+      },
+      accountKey,
+    );
+
     return {
-      mailboxLabel: '(not synced yet)',
+      analyzedCount: res.analyzedCount,
+      skippedCached: res.skippedCached,
+      failedCount: res.failedCount,
+      rateLimited: res.rateLimited,
+      remainingUnanalyzed,
+      lastErrorMessage: res.lastErrorMessage,
+    };
+  }
+
+  /**
+   * Explicit full-thread hydration (`POST /api/inbox/:messageId/thread`).
+   * Fetches all messages in the conversation (including sent replies) from Gmail read-only API
+   * and persists them into SQLite for complete conversation context.
+   */
+  async loadMessageThread(messageId: string): Promise<DashboardMessageDetailResponse> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const message = this.snapshotStore.getMessage(messageId, accountKey);
+    if (!message) {
+      throw new GmailProviderError({
+        code: 'MESSAGE_NOT_FOUND',
+        providerName: this.mailbox.provider.name,
+        statusCode: 404,
+        message: `Message "${messageId}" was not found in the active mailbox snapshot.`,
+      });
+    }
+
+    if (this.mailbox.provider.mode === 'live') {
+      const thread = await this.mailbox.fetchThread(message.threadId, `thr_${randomUUID().slice(0, 8)}`);
+      if (thread.messages.length > 0) {
+        this.snapshotStore.upsertMessagesBatch(thread.messages, accountKey);
+      }
+    }
+    return this.getInboxMessage(message.id);
+  }
+
+  /**
+   * Explicit single-email AI analysis (`POST /api/inbox/:messageId/analyze`).
+   * Analyzes ONLY the selected email on explicit user request, caches by content hash
+   * so repeated clicks don't waste Gemini tokens unless `force: true`.
+   */
+  async analyzeInboxMessage(
+    messageId: string,
+    opts: { force?: boolean } = {},
+  ): Promise<DashboardMessageDetailResponse & { cached: boolean }> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const message = this.snapshotStore.getMessage(messageId, accountKey);
+    if (!message) {
+      throw new GmailProviderError({
+        code: 'MESSAGE_NOT_FOUND',
+        providerName: this.mailbox.provider.name,
+        statusCode: 404,
+        message: `Message "${messageId}" was not found in the active mailbox snapshot.`,
+      });
+    }
+
+    const contentHash = computeContentHash(message);
+    const existing = this.snapshotStore.getAnalysis(message.id, accountKey);
+    if (!opts.force && existing && existing.contentHash === contentHash && existing.outcome.status !== 'failed') {
+      const detail = await this.getInboxMessage(message.id);
+      return { ...detail, cached: true };
+    }
+
+    const outcome = await this.intelligence.analyze(message, `explicit-ai-${message.id}`);
+    const scan = scanForInjection(message.subject, message.body, message.from);
+    const warnings = [
+      ...scan.matches,
+      ...(outcome.status === 'rejected_security'
+        ? outcome.matches.filter((m) => !scan.matches.includes(m))
+        : []),
+    ];
+    this.snapshotStore.upsertAnalysis(message.id, contentHash, outcome, warnings, accountKey);
+
+    const detail = await this.getInboxMessage(message.id);
+    return { ...detail, cached: false };
+  }
+
+  private getSnapshotMailboxMetadata(accountKey: string, oauthStatus: GmailAuthStatus): GmailMailboxMetadata {
+    const persisted = this.snapshotStore.getMailboxMetadata(accountKey);
+    if (persisted) return persisted;
+    const msgCount = this.snapshotStore.countMessages(accountKey);
+    return {
+      mailboxLabel:
+        this.mailbox.provider.mode === 'live'
+          ? oauthStatus.accountEmailMasked ?? '(Gmail not connected)'
+          : '(not synced yet)',
       messagesTotal: msgCount,
       threadsTotal: 0,
       historyId: null,
@@ -456,9 +1130,11 @@ export class DashboardService {
    * NEVER calls `GmailMailboxProvider` or `EmailIntelligenceProvider`.
    */
   async getOverview(): Promise<DashboardOverviewResponse> {
-    const messages = this.snapshotStore.listMessages(500);
-    const mailboxMeta = this.getSnapshotMailboxMetadata();
-    const snapshotStatus = this.snapshotStore.getSyncState();
+    const { accountKey, oauthStatus } = await this.resolveActiveAccountKey();
+    const messages = this.listStoredInboxMessages(accountKey);
+    const analysesById = this.snapshotStore.listAnalysesMap(accountKey);
+    const mailboxMeta = this.getSnapshotMailboxMetadata(accountKey, oauthStatus);
+    const snapshotStatus = this.snapshotStore.getSyncState(accountKey);
     const records = this.store.listRecords({ limit: 500 });
     const drafts = this.draftService.listDrafts({ limit: 500 });
     const allAudit = this.store.listAuditEvents({ limit: 500, order: 'desc' });
@@ -466,6 +1142,23 @@ export class DashboardService {
     const securityFlaggedInboxEmails = messages.filter(
       (m) => scanForInjection(m.subject, m.body, m.from).suspicious,
     ).length;
+
+    let analyzedEmails = 0;
+    let replySuggestedEmails = 0;
+    const unreadEmails = messages.filter((m) => m.isUnread).length;
+    for (const msg of messages) {
+      const a = analysesById.get(msg.id);
+      if (a && a.outcome.status !== 'failed') {
+        analyzedEmails++;
+        if (a.outcome.status === 'ok' || a.outcome.status === 'needs_review') {
+          const act = a.outcome.result.suggestedNextAction;
+          if (act === 'reply_needed' || act === 'follow_up_later' || act === 'escalate_human') {
+            replySuggestedEmails++;
+          }
+        }
+      }
+    }
+    const unanalyzedEmails = Math.max(0, messages.length - analyzedEmails);
 
     const failedOrFlaggedMessages = records.filter(
       (r) =>
@@ -475,7 +1168,9 @@ export class DashboardService {
         r.finalAction === 'flag_for_review',
     ).length;
 
-    const isMock = this.mailbox.provider.mode === 'mock' && this.aiProvider.mode === 'mock';
+    const gmailConnected = this.mailbox.provider.mode === 'live' && oauthStatus.state === 'authenticated';
+    const isMockOnly = this.mailbox.provider.mode === 'mock' && this.aiProvider.mode === 'mock';
+    const realIntegrationsConnected = gmailConnected || this.aiProvider.mode === 'live';
     const aiStatus = describeAiProviderStatus(this.aiProvider, this.runtimeConfig);
 
     return {
@@ -487,14 +1182,19 @@ export class DashboardService {
         aiMode: this.aiProvider.mode,
         dryRun: this.runtimeConfig.dryRun,
         allowExternalWrites: this.runtimeConfig.allowExternalWrites,
-        simulationMode: isMock || this.runtimeConfig.dryRun,
+        simulationMode: isMockOnly || this.mailbox.provider.mode === 'mock' || this.runtimeConfig.dryRun,
         emailSendingEnabled: false,
-        realIntegrationsConnected: !isMock,
+        realIntegrationsConnected,
       },
       aiStatus,
+      gmailAuth: oauthStatus,
       counts: {
         totalMockEmails: messages.length,
         emailsProcessed: records.length,
+        analyzedEmails,
+        unanalyzedEmails,
+        unreadEmails,
+        replySuggestedEmails,
         pendingDraftReviews: drafts.filter((d) => d.status === 'pending_review').length,
         approvedDrafts: drafts.filter((d) => d.status === 'approved').length,
         rejectedDrafts: drafts.filter((d) => d.status === 'rejected').length,
@@ -515,8 +1215,9 @@ export class DashboardService {
    * NEVER calls `GmailMailboxProvider` or `EmailIntelligenceProvider`.
    */
   async listInbox(filter: { q?: string; category?: string; priority?: string } = {}): Promise<DashboardInboxItem[]> {
-    const messages = this.snapshotStore.listMessages(500);
-    const analysesById = this.snapshotStore.listAnalysesMap();
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const messages = this.listStoredInboxMessages(accountKey);
+    const analysesById = this.snapshotStore.listAnalysesMap(accountKey);
     const recordsByEmailId = new Map(this.store.listRecords({ limit: 500 }).map((r) => [r.emailId, r]));
     const draftsByEmailId = new Map(this.draftService.listDrafts({ limit: 500 }).map((d) => [d.sourceEmailId, d]));
     const syncByDraftId = this.externalDraftLedger.listLatestSyncByDraftMap();
@@ -559,11 +1260,11 @@ export class DashboardService {
                 category: 'other',
                 priority: scan.suspicious ? 'high' : 'normal',
                 intent: 'other',
-                summary: 'Not analyzed yet — click Sync to analyze this message.',
+                summary: 'Not analyzed yet — open this email and click "Analyze This Email" when you want Hazel\'s help.',
                 suggestedNextAction: 'review_required',
                 confidence: null,
-                reviewRequired: true,
-                reviewReasons: ['Message has not been analyzed yet.'],
+                reviewRequired: false,
+                reviewReasons: [],
               };
 
       const warnings = Array.from(
@@ -623,7 +1324,8 @@ export class DashboardService {
    * NEVER calls `GmailMailboxProvider` or `EmailIntelligenceProvider`.
    */
   async getInboxMessage(messageId: string): Promise<DashboardMessageDetailResponse> {
-    const message = this.snapshotStore.getMessage(messageId);
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const message = this.snapshotStore.getMessage(messageId, accountKey);
     if (!message) {
       throw new GmailProviderError({
         code: 'MESSAGE_NOT_FOUND',
@@ -633,8 +1335,9 @@ export class DashboardService {
       });
     }
 
-    const threadMessages = this.snapshotStore.getThreadMessages(message.threadId);
-    const persistedAnalysis = this.snapshotStore.getAnalysis(message.id);
+    const threadMessages = this.snapshotStore.getThreadMessages(message.threadId, accountKey);
+    const persistedAnalysis = this.snapshotStore.getAnalysis(message.id, accountKey);
+    const analyzed = persistedAnalysis !== null;
     const intelligence = persistedAnalysis?.outcome ?? fallbackNotAnalyzedOutcome();
     const scan = scanForInjection(message.subject, message.body, message.from);
     const triage = mapIntelligenceToTriageRecommendation(message, intelligence);
@@ -650,6 +1353,7 @@ export class DashboardService {
       message,
       threadMessages: threadMessages.length > 0 ? threadMessages : [message],
       intelligence,
+      analyzed,
       advisoryNotice: AI_ADVISORY_NOTICE,
       securityWarnings: scan.matches,
       policyPreview,
@@ -668,13 +1372,15 @@ export class DashboardService {
     priority?: string;
     reviewOnly?: boolean;
   } = {}): Promise<DashboardAiAnalysisItem[]> {
-    const messages = this.snapshotStore.listMessages(500);
-    const analysesById = this.snapshotStore.listAnalysesMap();
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const messages = this.listStoredInboxMessages(accountKey);
+    const analysesById = this.snapshotStore.listAnalysesMap(accountKey);
     const draftsByEmailId = new Map(this.draftService.listDrafts({ limit: 500 }).map((d) => [d.sourceEmailId, d]));
 
     const items: DashboardAiAnalysisItem[] = [];
     for (const msg of messages) {
       const persisted = analysesById.get(msg.id);
+      const analyzed = persisted !== null && persisted !== undefined;
       const outcome = persisted?.outcome ?? fallbackNotAnalyzedOutcome();
       const scan = scanForInjection(msg.subject, msg.body, msg.from);
       const draft = draftsByEmailId.get(msg.id);
@@ -689,7 +1395,9 @@ export class DashboardService {
 
       if (filter.category && filter.category !== 'all' && category !== filter.category) continue;
       if (filter.priority && filter.priority !== 'all' && priority !== filter.priority) continue;
-      if (filter.reviewOnly && !outcome.reviewRequired && scan.matches.length === 0) continue;
+      if (filter.reviewOnly && (!analyzed ? scan.matches.length === 0 : !outcome.reviewRequired && scan.matches.length === 0)) {
+        continue;
+      }
 
       items.push({
         messageId: msg.id,
@@ -698,6 +1406,7 @@ export class DashboardService {
         subject: msg.subject,
         receivedAt: msg.receivedAt,
         outcome,
+        analyzed,
         securityWarnings: scan.matches,
         advisoryNotice: AI_ADVISORY_NOTICE,
         draftStatus: draft?.status ?? null,
@@ -709,11 +1418,50 @@ export class DashboardService {
 
   /**
    * Explicit mailbox sync (`POST /api/inbox/sync`):
-   * Syncs & processes messages through the pipeline AND updates persistent SQLite snapshots & analyses.
+   *  - In offline mock + mock AI mode: runs full mock pipeline + snapshot + analysis.
+   *  - In live Gmail OR live Gemini mode: syncs mailbox read-only (incremental history or
+   *    bounded recent Inbox / loadMore page) AND automatically runs a bounded, cached
+   *    AI analysis batch on newly synced / unanalyzed emails (default 10; 0 to skip).
    */
-  async syncMockInbox(): Promise<{ syncResult: GmailSyncResult; snapshotStatus: PersistedMailboxSyncState }> {
-    const syncResult = await this.mailbox.syncAndProcessInbox();
-    const snapshotStatus = await this.refreshMailboxSnapshot({ analyze: true });
+  async syncMockInbox(
+    opts: { loadMore?: boolean; fullSync?: boolean; analyzeBatchLimit?: number } = {},
+  ): Promise<{ syncResult: GmailSyncResult; snapshotStatus: PersistedMailboxSyncState }> {
+    const isFullMock = this.mailbox.provider.mode === 'mock' && this.aiProvider.mode === 'mock';
+    if (isFullMock && !opts.loadMore) {
+      const syncResult = await this.mailbox.syncAndProcessInbox();
+      const snapshotStatus = await this.refreshMailboxSnapshot({ analyze: true });
+      return { syncResult, snapshotStatus };
+    }
+
+    const batchLimit = opts.analyzeBatchLimit ?? DEFAULT_LIVE_AUTO_ANALYZE_BATCH;
+    const snapshotStatus = await this.refreshMailboxSnapshot({
+      analyze: batchLimit > 0,
+      analyzeBatchLimit: batchLimit,
+      fullSync: opts.fullSync,
+      loadMore: opts.loadMore,
+    });
+    const syncResult: GmailSyncResult = {
+      syncId: snapshotStatus.lastSyncId ?? `snap_${randomUUID().slice(0, 12)}`,
+      providerName: this.mailbox.provider.name,
+      mode: this.mailbox.provider.mode,
+      pagesFetched: snapshotStatus.pagesFetched,
+      messagesSeen: snapshotStatus.messagesSynced + snapshotStatus.failedMessages,
+      messagesProcessed: snapshotStatus.messagesSynced,
+      duplicatesSkipped: 0,
+      messagesFailed: snapshotStatus.failedMessages,
+      stoppedReason: snapshotStatus.state === 'failed' ? 'provider_error' : 'exhausted',
+      lastPageToken: snapshotStatus.nextPageToken ?? null,
+      outcomes: [],
+      ...(snapshotStatus.lastErrorCode
+        ? {
+            fatalError: {
+              code: snapshotStatus.lastErrorCode,
+              message: snapshotStatus.lastErrorMessage ?? 'Mailbox sync encountered an error.',
+              retryable: true,
+            },
+          }
+        : {}),
+    };
     return { syncResult, snapshotStatus };
   }
 
@@ -737,28 +1485,29 @@ export class DashboardService {
       throw new DraftWorkflowError('DRAFT_NOT_FOUND', `Draft "${draftId}" not found.`);
     }
 
+    const { accountKey } = await this.resolveActiveAccountKey();
     const externalSync = toExternalDraftStatusSummary(
       this.externalDraftLedger.getSyncForVersion(bundle.draft.draftId, bundle.currentVersion.versionNumber) ??
         this.externalDraftLedger.getLatestSyncForDraft(bundle.draft.draftId),
     );
 
-    const sourceEmail = this.snapshotStore.getMessage(bundle.draft.sourceEmailId);
+    const sourceEmail = this.snapshotStore.getMessage(bundle.draft.sourceEmailId, accountKey);
     let threadContext: NormalizedGmailMessage[] = [];
     let intelligence: EmailIntelligenceOutcome | null = null;
     let sourceEmailWarning: string | null = null;
     let threadContextWarning: string | null = null;
 
     if (sourceEmail) {
-      const threadMsgs = this.snapshotStore.getThreadMessages(sourceEmail.threadId);
+      const threadMsgs = this.snapshotStore.getThreadMessages(sourceEmail.threadId, accountKey);
       threadContext = threadMsgs.filter((m) => m.id !== sourceEmail.id);
       if (bundle.draft.sourceThreadId && threadMsgs.length === 0) {
         threadContextWarning = 'Thread snapshot is currently unavailable; run an inbox sync to refresh thread context.';
       }
-      intelligence = this.snapshotStore.getAnalysis(sourceEmail.id)?.outcome ?? null;
+      intelligence = this.snapshotStore.getAnalysis(sourceEmail.id, accountKey)?.outcome ?? null;
     } else {
       sourceEmailWarning =
-        `Source message "${bundle.draft.sourceEmailId}" is not present in the local mailbox snapshot ` +
-        '(it may have originated from CLI sample data or has not been synced yet).';
+        `Source message "${bundle.draft.sourceEmailId}" is not present in the active mailbox snapshot ` +
+        '(it may belong to another account/mode or has not been synced yet).';
     }
 
     return {
@@ -778,12 +1527,13 @@ export class DashboardService {
     priorContext: DraftThreadContextMessage[];
     intelligenceOutcome: EmailIntelligenceOutcome;
   }> {
-    let msg = this.snapshotStore.getMessage(messageId);
+    const { accountKey } = await this.resolveActiveAccountKey();
+    let msg = this.snapshotStore.getMessage(messageId, accountKey);
     if (!msg) {
       msg = await this.mailbox.fetchMessage(messageId);
-      this.snapshotStore.upsertMessagesBatch([msg]);
+      this.snapshotStore.upsertMessagesBatch([msg], accountKey);
     }
-    const threadMsgs = this.snapshotStore.getThreadMessages(msg.threadId);
+    const threadMsgs = this.snapshotStore.getThreadMessages(msg.threadId, accountKey);
     const priorContext: DraftThreadContextMessage[] = threadMsgs
       .filter((m) => m.id !== msg!.id)
       .map((m) => ({
@@ -794,7 +1544,7 @@ export class DashboardService {
         receivedAt: m.receivedAt,
       }));
 
-    let persisted = this.snapshotStore.getAnalysis(msg.id);
+    let persisted = this.snapshotStore.getAnalysis(msg.id, accountKey);
     if (!persisted) {
       const outcome = await this.intelligence.analyze(msg, `dash-ai-${msg.id}`);
       const scan = scanForInjection(msg.subject, msg.body, msg.from);
@@ -802,8 +1552,8 @@ export class DashboardService {
         ...scan.matches,
         ...(outcome.status === 'rejected_security' ? outcome.matches.filter((m) => !scan.matches.includes(m)) : []),
       ];
-      this.snapshotStore.upsertAnalysis(msg.id, computeContentHash(msg), outcome, warnings);
-      persisted = this.snapshotStore.getAnalysis(msg.id);
+      this.snapshotStore.upsertAnalysis(msg.id, computeContentHash(msg), outcome, warnings, accountKey);
+      persisted = this.snapshotStore.getAnalysis(msg.id, accountKey);
     }
 
     return {
@@ -813,7 +1563,10 @@ export class DashboardService {
     };
   }
 
-  async generateDraftForMessage(messageId: string): Promise<GenerateDraftOutcome> {
+  async generateDraftForMessage(
+    messageId: string,
+    opts: { explicitHumanRequest?: boolean } = {},
+  ): Promise<GenerateDraftOutcome> {
     const { msg, priorContext, intelligenceOutcome } = await this.resolveMessageAndAnalysisForWrite(messageId);
     return this.draftService.generateDraft({
       email: msg,
@@ -821,6 +1574,7 @@ export class DashboardService {
       threadContext: priorContext,
       intelligenceOutcome,
       sourceIdempotencyKey: computeIdempotencyKey(msg),
+      allowUncertainExplicitDraft: opts.explicitHumanRequest === true,
     });
   }
 
@@ -831,10 +1585,11 @@ export class DashboardService {
     failed: number;
     results: Array<{ messageId: string; outcome: GenerateDraftOutcome['outcome']; draftId?: string; reason?: string }>;
   }> {
-    let messages = this.snapshotStore.listMessages(500);
+    const { accountKey } = await this.resolveActiveAccountKey();
+    let messages = this.snapshotStore.listMessages(500, accountKey);
     if (messages.length === 0 && this.mailbox.provider.mode === 'mock') {
-      await this.refreshMailboxSnapshot({ analyze: true });
-      messages = this.snapshotStore.listMessages(500);
+      await this.refreshMailboxSnapshot({ analyze: this.aiProvider.mode === 'mock' });
+      messages = this.snapshotStore.listMessages(500, accountKey);
     }
 
     let created = 0;
@@ -950,6 +1705,7 @@ export class DashboardService {
       sourceEmail: msg,
       threadContext: priorContext,
       intelligenceOutcome,
+      allowUncertainExplicitDraft: true,
     });
   }
 
@@ -973,16 +1729,31 @@ export class DashboardService {
   }
 
   async getSettings(): Promise<DashboardSettingsResponse> {
-    const oauthStatus = await this.mailbox.getAuthStatus();
-    const snapshotStatus = this.snapshotStore.getSyncState();
-    const isMock = this.mailbox.provider.mode === 'mock' && this.aiProvider.mode === 'mock';
+    const { accountKey, oauthStatus } = await this.resolveActiveAccountKey();
+    const snapshotStatus = this.snapshotStore.getSyncState(accountKey);
+    const gmailConnected = this.mailbox.provider.mode === 'live' && oauthStatus.state === 'authenticated';
+    const isMockOnly = this.mailbox.provider.mode === 'mock' && this.aiProvider.mode === 'mock';
+    const realIntegrationsConnected = gmailConnected || this.aiProvider.mode === 'live';
     const aiStatus = describeAiProviderStatus(this.aiProvider, this.runtimeConfig);
 
-    const statusNotice = isMock
-      ? 'Offline local simulation mode. Real Gmail API, Google OAuth, and external LLM integrations are not connected.'
-      : this.mailbox.provider.mode === 'mock'
-        ? `${aiStatus.statusLabel} (${aiStatus.model}) with offline sample emails. Real Gmail is not connected and emails are never sent.`
-        : 'Live provider configured under DRY_RUN safety guard; email sending remains permanently disabled.';
+    let statusNotice: string;
+    if (isMockOnly) {
+      statusNotice =
+        'Practice mode is active. Sample emails and built-in offline AI are used — real Gmail is not connected and emails are never sent.';
+    } else if (this.mailbox.provider.mode === 'mock') {
+      statusNotice = `${aiStatus.statusLabel} (${aiStatus.model}) with offline sample emails. Real Gmail is not connected and emails are never sent.`;
+    } else if (gmailConnected) {
+      statusNotice =
+        `Connected to Gmail (${oauthStatus.accountEmailMasked ?? 'read-only'}) with strictly read-only permission. ` +
+        'Hazel can read your inbox and prepare local reply drafts, and can never send, edit, or delete your emails.';
+    } else if (!oauthStatus.configured) {
+      statusNotice =
+        oauthStatus.message ||
+        'Live Gmail mode is selected, but Google OAuth credentials are not configured yet.';
+    } else {
+      statusNotice =
+        'Gmail is configured in read-only mode and waiting for you to sign in. Click Connect Gmail below to authorize read-only inbox access.';
+    }
 
     return {
       appName: 'Hazel MailOps — Local Operations Dashboard',
@@ -997,9 +1768,9 @@ export class DashboardService {
       aiProviderName: this.aiProvider.name,
       aiProviderMode: this.aiProvider.mode,
       aiStatus,
-      simulationMode: isMock || this.runtimeConfig.dryRun,
+      simulationMode: isMockOnly || this.mailbox.provider.mode === 'mock' || this.runtimeConfig.dryRun,
       emailSendingEnabled: false,
-      realIntegrationsConnected: !isMock,
+      realIntegrationsConnected,
       databaseLocationDisplay: this.dbLocationDisplay,
       oauthStatus,
       snapshotStatus,

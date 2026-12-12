@@ -68,9 +68,12 @@ const ROUTE_ALIASES = {
 
 export function parseHash(rawHash = window.location.hash) {
   const cleaned = String(rawHash || '').replace(/^#\/?/, '').trim();
-  if (!cleaned) return { view: 'my-day', itemId: null };
+  if (!cleaned) return { view: 'my-day', itemId: null, query: new URLSearchParams() };
 
-  const [rawView, ...rest] = cleaned.split('/');
+  const [pathPart, queryPart = ''] = cleaned.split('?');
+  const query = new URLSearchParams(queryPart);
+
+  const [rawView, ...rest] = pathPart.split('/');
   const normalizedView = ROUTE_ALIASES[rawView] || rawView;
 
   const view = VALID_VIEWS.has(normalizedView) ? normalizedView : 'my-day';
@@ -82,7 +85,7 @@ export function parseHash(rawHash = window.location.hash) {
       itemId = null;
     }
   }
-  return { view, itemId };
+  return { view, itemId, query };
 }
 
 export function buildHash(view, itemId = null) {
