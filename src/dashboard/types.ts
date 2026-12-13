@@ -21,6 +21,7 @@ import type {
 } from '../gmail/types';
 import type { PersistedMailboxSyncState } from '../persistence/mailbox-snapshot-store';
 import type { AuditEvent, ProcessingRecord } from '../persistence/types';
+import type { GatekeeperPreviewSummary } from '../policy/hazel-gatekeeper';
 import type { PolicyDecision } from '../types';
 
 const SAFE_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
@@ -173,6 +174,7 @@ export interface DashboardMessageDetailResponse {
   advisoryNotice: string;
   securityWarnings: string[];
   policyPreview: PolicyDecision;
+  gatekeeperPreview?: GatekeeperPreviewSummary;
   processingRecord: ProcessingRecord | null;
   draft: DraftRecord | null;
   externalSync: ExternalDraftStatusSummary | null;

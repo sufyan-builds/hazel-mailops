@@ -23,6 +23,13 @@ import { GmailProviderError } from '../gmail/errors';
 import { deriveDashboardCallbackUri } from '../gmail/credentials-loader';
 import { DEFAULT_OAUTH_CALLBACK_PATH } from '../gmail/oauth';
 import { redactErrorMessage, redactSensitiveText } from '../persistence/redact';
+import {
+  GatekeeperApprovalRequiredError,
+  GatekeeperDeniedError,
+  GatekeeperExecutionError,
+  GatekeeperPolicyError,
+  GatekeeperValidationError,
+} from '../policy/hazel-gatekeeper';
 import { DashboardService, type DashboardServiceOptions } from './dashboard-service';
 import {
   AnalyzeBatchPayloadSchema,
@@ -240,6 +247,21 @@ async function readStrictJsonBody<T>(req: http.IncomingMessage, schema: ZodType<
 }
 
 function mapDomainError(err: unknown): { statusCode: number; code: string; message: string; details?: unknown } {
+  if (err instanceof GatekeeperExecutionError && err.cause) {
+    return mapDomainError(err.cause);
+  }
+  if (err instanceof GatekeeperDeniedError) {
+    return { statusCode: 403, code: err.code, message: redactSensitiveText(err.message, 240) };
+  }
+  if (err instanceof GatekeeperValidationError) {
+    return { statusCode: 400, code: err.code, message: redactSensitiveText(err.message, 240) };
+  }
+  if (err instanceof GatekeeperApprovalRequiredError) {
+    return { statusCode: 409, code: err.code, message: redactSensitiveText(err.message, 240) };
+  }
+  if (err instanceof GatekeeperPolicyError) {
+    return { statusCode: 500, code: err.code, message: redactSensitiveText(err.message, 240) };
+  }
   if (err instanceof HttpRequestError) {
     return { statusCode: err.statusCode, code: err.code, message: err.message, details: err.details };
   }
@@ -503,7 +525,7 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
         if (method === 'POST' && draftApproveMatch) {
           const draftId = decodeSafePathSegment(draftApproveMatch[1]);
           const payload = await readStrictJsonBody(req, ApproveDraftPayloadSchema);
-          const result = service.approveDraft(draftId, payload);
+          const result = await service.approveDraft(draftId, payload);
           return sendJson(res, 200, {
             ...result,
             localOnlyNotice:
@@ -515,7 +537,7 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
         if (method === 'POST' && draftRejectMatch) {
           const draftId = decodeSafePathSegment(draftRejectMatch[1]);
           const payload = await readStrictJsonBody(req, RejectDraftPayloadSchema);
-          return sendJson(res, 200, service.rejectDraft(draftId, payload));
+          return sendJson(res, 200, await service.rejectDraft(draftId, payload));
         }
 
         const draftReviseMatch = /^\/api\/drafts\/([^/]+)\/revise$/.exec(pathname);

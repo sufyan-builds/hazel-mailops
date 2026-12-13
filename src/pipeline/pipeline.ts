@@ -9,10 +9,11 @@
  */
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
-import { AgentEventType, AgentRuntime } from '@hazeljs/agent';
+import { AgentRuntime } from '@hazeljs/agent';
 import { ActionExecutor } from '../execution/action-executor';
 import { AGENT_NAME, EmailOpsAgent, PlannerLLM, buildInstruction } from '../agent/email-ops-agent';
 import { ApprovalProvider, askForApproval } from '../approval/approval';
+import { loadRuntimeConfig, type RuntimeSafetyConfig } from '../config/runtime-config';
 import {
   EmailIntelligenceService,
   mapIntelligenceToTriageRecommendation,
@@ -34,6 +35,13 @@ import type {
   MailOpsStore,
   ProcessingStatus,
 } from '../persistence/types';
+import {
+  createMailOpsGatekeeper,
+  createPipelineGatekeeperAuthorizationGate,
+  type MailOpsGatekeeperBundle,
+  type PipelineApprovalResolution,
+} from '../policy/hazel-gatekeeper';
+import { scanForInjection } from '../policy/injection';
 import { evaluateAction, validateTriage } from '../policy/policy-gate';
 import { RuleBasedTriage, TriageEngine } from '../triage/triage';
 import {
@@ -101,6 +109,13 @@ export interface PipelineOptions {
    * default; values above MAX_APPROVAL_TIMEOUT_MS are capped to it.
    */
   approvalTimeoutMs?: number;
+  /** Optional runtime safety configuration for Gatekeeper policy enforcement. */
+  runtimeConfig?: Pick<
+    RuntimeSafetyConfig,
+    'dryRun' | 'allowExternalWrites' | 'allowEmailSending' | 'gmailProvider'
+  >;
+  /** Optional pre-built Gatekeeper bundle (shared with DashboardService or injected in tests). */
+  gatekeeperBundle?: MailOpsGatekeeperBundle;
 }
 
 export const DEFAULT_APPROVAL_TIMEOUT_MS = 120_000;
@@ -144,6 +159,8 @@ export class EmailOperationsPipeline {
   readonly executor: ActionExecutor;
   readonly store: MailOpsStore;
   readonly intelligence?: EmailIntelligenceService;
+  readonly gatekeeperBundle: MailOpsGatekeeperBundle;
+  readonly gatekeeper: MailOpsGatekeeperBundle['gatekeeper'];
   private readonly ownsStore: boolean;
   private readonly triage: TriageEngine;
   private readonly approval: ApprovalProvider;
@@ -151,10 +168,19 @@ export class EmailOperationsPipeline {
   private readonly planner: PlannerLLM;
   private readonly approvalTimeoutMs: number;
   private counter = 0;
-  /** runId -> info the approval handler needs (email, persistence keys, outcome). */
+  /** runId -> info the approval handler & Gatekeeper adapter need (email, persistence keys, policy, outcome). */
   private readonly runs = new Map<
     string,
-    { email: Email; idempotencyKey: string; attempt: number; status: ApprovalStatus; note: string }
+    {
+      email: Email;
+      idempotencyKey: string;
+      attempt: number;
+      policyVerdict: PolicyDecision['verdict'];
+      injectionSuspicious: boolean;
+      injectionMatches: string[];
+      status: ApprovalStatus;
+      note: string;
+    }
   >();
 
   constructor(opts: PipelineOptions) {
@@ -173,46 +199,65 @@ export class EmailOperationsPipeline {
     }
     this.approvalTimeoutMs = resolveApprovalTimeoutMs(opts.approvalTimeoutMs);
 
+    const runtimeConfig =
+      opts.runtimeConfig ??
+      loadRuntimeConfig({
+        DRY_RUN: 'true',
+        ALLOW_EXTERNAL_WRITES: 'false',
+      });
+    this.gatekeeperBundle =
+      opts.gatekeeperBundle ??
+      createMailOpsGatekeeper({
+        store: this.store,
+        runtimeConfig,
+        approvalTtlMs: RUNTIME_APPROVAL_LIMIT_MS,
+      });
+    this.gatekeeper = this.gatekeeperBundle.gatekeeper;
+
     this.planner = new PlannerLLM();
+    const authorizationGate = createPipelineGatekeeperAuthorizationGate({
+      bundle: this.gatekeeperBundle,
+      getRunContext: (runId) => {
+        const run = this.runs.get(runId);
+        if (!run) return undefined;
+        return {
+          emailId: run.email.id,
+          idempotencyKey: run.idempotencyKey,
+          attempt: run.attempt,
+          policyVerdict: run.policyVerdict,
+          injectionSuspicious: run.injectionSuspicious,
+          injectionMatches: run.injectionMatches,
+        };
+      },
+      requestHumanApproval: (req) => this.resolvePipelineApproval(req),
+    });
+
     this.runtime = new AgentRuntime({
       llmProvider: this.planner,
       defaultMaxSteps: 6,
       logLevel: 3 as never, // LogLevel.ERROR (enum is not exported from the package index)
+      authorizationGate,
     });
     this.runtime.registerAgent(EmailOpsAgent as never);
     this.runtime.registerAgentInstance(AGENT_NAME, new EmailOpsAgent(this.executor));
-
-    // HazelJS human-in-the-loop hook: the runtime pauses requiresApproval tools
-    // and emits this event; we ask the human and then approve/reject.
-    this.runtime.on(AgentEventType.TOOL_APPROVAL_REQUESTED, (event: unknown) => {
-      this.handleApprovalRequest(event).catch((e: unknown) => {
-        // Never leave an unhandled rejection or a hanging approval: fail closed.
-        const requestId = (event as { data?: { requestId?: string } }).data?.requestId;
-        try {
-          if (requestId) this.runtime.rejectToolExecution(requestId);
-        } catch {
-          /* runtime already settled this request */
-        }
-        console.error(`Approval handler error (request rejected): ${(e as Error).message}`);
-      });
-    });
   }
 
-  private async handleApprovalRequest(event: unknown): Promise<void> {
-    const parsed = parseApprovalEvent(event);
-    if (!parsed) {
-      // Malformed event: reject if we can at least identify the request, otherwise nothing to answer.
-      const rid = (event as { data?: { requestId?: unknown } } | null | undefined)?.data?.requestId;
-      if (typeof rid === 'string' && rid) this.runtime.rejectToolExecution(rid);
-      return;
-    }
-    const { requestId, runId, action } = parsed;
+  private async resolvePipelineApproval(req: {
+    requestId: string;
+    runId: string;
+    action: ActionType;
+  }): Promise<PipelineApprovalResolution> {
+    const { runId, action } = req;
+    const reviewerLabel = this.approval.reviewerLabel ?? 'approval provider';
     const run = this.runs.get(runId);
 
     // Unknown run => reject. Never approve something we can't trace.
     if (!run) {
-      this.runtime.rejectToolExecution(requestId);
-      return;
+      return {
+        status: 'invalid',
+        note: 'Approval aborted: unknown pipeline run.',
+        reviewerLabel,
+      };
     }
 
     // Fail closed if we cannot record that approval was required.
@@ -224,15 +269,14 @@ export class EmailOperationsPipeline {
         attempt: run.attempt,
         eventType: 'approval_required',
         outcome: 'pending',
-        details: { action },
+        details: { action, gatekeeperApprovalId: req.requestId },
       });
     } catch (e) {
       const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 160);
       run.status = 'invalid';
       run.note = `Approval aborted: persistence audit failed (${msg}).`;
       this.executor.recordApproval(runId, 'invalid');
-      this.runtime.rejectToolExecution(requestId);
-      return;
+      return { status: 'invalid', note: run.note, reviewerLabel };
     }
 
     const outcome = await askForApproval(
@@ -259,7 +303,7 @@ export class EmailOperationsPipeline {
         attempt: run.attempt,
         eventType: approvalEventType,
         outcome: outcome.status,
-        details: { action, note: outcome.note },
+        details: { action, note: outcome.note, gatekeeperApprovalId: req.requestId },
       });
     } catch (e) {
       // Fail closed: never allow an approval through if audit logging failed.
@@ -267,15 +311,13 @@ export class EmailOperationsPipeline {
       run.status = 'invalid';
       run.note = `Approval aborted: persistence audit failed (${msg}).`;
       this.executor.recordApproval(runId, 'invalid');
-      this.runtime.rejectToolExecution(requestId);
-      return;
+      return { status: 'invalid', note: run.note, reviewerLabel };
     }
 
     run.status = outcome.status;
     run.note = outcome.note;
     this.executor.recordApproval(runId, outcome.status);
-    if (outcome.status === 'approved') this.runtime.approveToolExecution(requestId, this.approval.reviewerLabel ?? 'approval provider');
-    else this.runtime.rejectToolExecution(requestId);
+    return { status: outcome.status, note: outcome.note, reviewerLabel };
   }
 
   /** Close the internal store if created by this pipeline (injected stores remain caller-owned). */
@@ -794,10 +836,14 @@ export class EmailOperationsPipeline {
       draftText: effective.action === 'draft_reply' ? triage?.draftResponse : undefined,
       label: triage?.category,
     });
+    const injectionScan = scanForInjection(email.subject, email.body, email.from);
     this.runs.set(runId, {
       email,
       idempotencyKey,
       attempt,
+      policyVerdict: effective.verdict,
+      injectionSuspicious: injectionScan.suspicious,
+      injectionMatches: injectionScan.matches,
       status: effective.verdict === 'require_approval' ? 'invalid' : 'not_required',
       note: effective.verdict === 'require_approval' ? 'No approval was recorded.' : 'No approval required.',
     });

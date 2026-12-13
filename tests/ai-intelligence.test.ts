@@ -515,8 +515,11 @@ describe('End-to-end AI pipeline integration — approvals, idempotency, audit, 
         'ai_suggestion_generated',
         'policy_decision_produced',
         'execution_attempted',
+        'gatekeeper_approval_required',
         'approval_required',
         'approval_approved',
+        'gatekeeper_approval_resolved',
+        'gatekeeper_tool_executed',
         'execution_completed',
       ]);
 

@@ -328,8 +328,11 @@ describe('SqliteMailOpsStore — records, durability, and recovery', () => {
       'processing_started',
       'policy_decision_produced',
       'execution_attempted',
+      'gatekeeper_approval_required',
       'approval_required',
       'approval_approved',
+      'gatekeeper_approval_resolved',
+      'gatekeeper_tool_executed',
       'execution_completed',
     ]);
 
@@ -341,6 +344,8 @@ describe('SqliteMailOpsStore — records, durability, and recovery', () => {
       'policy_decision_produced',
       'processing_blocked',
       'execution_attempted',
+      'gatekeeper_allowed',
+      'gatekeeper_tool_executed',
       'execution_completed',
     ]);
 

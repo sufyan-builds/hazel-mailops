@@ -33,8 +33,9 @@ import type {
   EmailIntelligenceProvider,
 } from '../ai/types';
 import type { ApprovalProvider } from '../approval/approval';
-import { loadRuntimeConfig, type RuntimeSafetyConfig } from '../config/runtime-config';
+import { loadRuntimeConfig, RuntimeSafetyGuardError, type RuntimeSafetyConfig } from '../config/runtime-config';
 import { EmailDraftingService } from '../drafts/draft-service';
+import { isValidHumanActor } from '../drafts/validation';
 import {
   SqliteExternalDraftLedger,
   toExternalDraftStatusSummary,
@@ -76,6 +77,14 @@ import {
 import { DEFAULT_DB_PATH, SqliteMailOpsStore } from '../persistence/sqlite-store';
 import type { AuditEvent, AuditEventType } from '../persistence/types';
 import { EmailOperationsPipeline } from '../pipeline/pipeline';
+import {
+  createMailOpsGatekeeper,
+  executeGovernedDashboardTool,
+  GatekeeperDeniedError,
+  GatekeeperExecutionError,
+  simulateDashboardPolicy,
+  type MailOpsGatekeeperBundle,
+} from '../policy/hazel-gatekeeper';
 import { scanForInjection } from '../policy/injection';
 import { evaluateAction } from '../policy/policy-gate';
 import type {
@@ -151,7 +160,11 @@ function matchesAuditScope(eventType: AuditEventType, scope: AuditLogScope): boo
     );
   }
   if (scope === 'policy') {
-    return eventType === 'policy_decision_produced' || eventType === 'processing_blocked';
+    return (
+      eventType === 'policy_decision_produced' ||
+      eventType === 'processing_blocked' ||
+      eventType.startsWith('gatekeeper_')
+    );
   }
   if (scope === 'errors') {
     return (
@@ -160,7 +173,8 @@ function matchesAuditScope(eventType: AuditEventType, scope: AuditLogScope): boo
       eventType === 'ai_analysis_rejected' ||
       eventType === 'draft_approval_blocked' ||
       eventType === 'draft_external_claim_blocked' ||
-      eventType === 'draft_external_sync_uncertain'
+      eventType === 'draft_external_sync_uncertain' ||
+      eventType === 'gatekeeper_denied'
     );
   }
   return true;
@@ -219,6 +233,8 @@ export interface DashboardServiceOptions {
   aiConfig?: Partial<EmailIntelligenceConfig>;
   /** Optional validated runtime safety config (defaults to `loadRuntimeConfig()`). */
   runtimeConfig?: RuntimeSafetyConfig;
+  /** Optional injected Gatekeeper bundle (primarily for deterministic/failure tests). */
+  gatekeeperBundle?: MailOpsGatekeeperBundle;
   /**
    * When true (default in offline mock mode only), `startDashboardServer` seeds initial
    * SQLite snapshots once if the snapshot table is empty. Set `false` to enforce strictly
@@ -237,6 +253,8 @@ export class DashboardService {
   readonly intelligence: EmailIntelligenceService;
   readonly draftService: EmailDraftingService;
   readonly runtimeConfig: RuntimeSafetyConfig;
+  readonly gatekeeperBundle: MailOpsGatekeeperBundle;
+  readonly gatekeeper: MailOpsGatekeeperBundle['gatekeeper'];
 
   private readonly ownsStore: boolean;
   private readonly dbLocationDisplay: string;
@@ -268,11 +286,21 @@ export class DashboardService {
       highConfidenceThreshold: this.runtimeConfig.aiHighConfidenceThreshold,
       ...opts.aiConfig,
     });
+    this.gatekeeperBundle =
+      opts.gatekeeperBundle ??
+      createMailOpsGatekeeper({
+        store: this.store,
+        runtimeConfig: this.runtimeConfig,
+      });
+    this.gatekeeper = this.gatekeeperBundle.gatekeeper;
+
     this.pipeline = new EmailOperationsPipeline({
       approval: new DeferredDashboardApprovalProvider(),
       store: this.store,
       intelligence: this.intelligence,
       approvalTimeoutMs: this.runtimeConfig.approvalTimeoutMs,
+      runtimeConfig: this.runtimeConfig,
+      gatekeeperBundle: this.gatekeeperBundle,
     });
 
     const gmailRuntime = opts.gmailProvider
@@ -639,8 +667,22 @@ export class DashboardService {
     await mapWithConcurrency(batch, concurrency, async (msg) => {
       if (rateLimited) return;
       const contentHash = computeContentHash(msg);
+      const idempotencyKey = computeIdempotencyKey(msg);
       try {
-        const outcome = await this.intelligence.analyze(msg, `${params.syncId}-${msg.id}`);
+        const outcome = await executeGovernedDashboardTool({
+          bundle: this.gatekeeperBundle,
+          toolName: 'analyze_inbox_message',
+          classification: 'read',
+          riskLevel: 'low',
+          runId: `${params.syncId}-${msg.id}`,
+          input: { messageId: msg.id, force: params.forceReanalyze === true },
+          metadata: {
+            emailId: msg.id,
+            idempotencyKey,
+            target: 'local_only',
+          },
+          execute: async () => this.intelligence.analyze(msg, `${params.syncId}-${msg.id}`),
+        });
         const scan = scanForInjection(msg.subject, msg.body, msg.from);
         const warnings = [
           ...scan.matches,
@@ -661,7 +703,7 @@ export class DashboardService {
         }
       } catch (err) {
         failedCount++;
-        lastErrorCode = 'AI_PROVIDER_ERROR';
+        lastErrorCode = err instanceof GatekeeperDeniedError ? err.code : 'AI_PROVIDER_ERROR';
         lastErrorMessage = redactErrorMessage(err, 220);
         if (/rate limit|quota|429/i.test(lastErrorMessage)) {
           rateLimited = true;
@@ -1093,7 +1135,20 @@ export class DashboardService {
       return { ...detail, cached: true };
     }
 
-    const outcome = await this.intelligence.analyze(message, `explicit-ai-${message.id}`);
+    const outcome = await executeGovernedDashboardTool({
+      bundle: this.gatekeeperBundle,
+      toolName: 'analyze_inbox_message',
+      classification: 'read',
+      riskLevel: 'low',
+      runId: `explicit-ai-${message.id}`,
+      input: { messageId: message.id, force: opts.force === true },
+      metadata: {
+        emailId: message.id,
+        idempotencyKey: computeIdempotencyKey(message),
+        target: 'local_only',
+      },
+      execute: async () => this.intelligence.analyze(message, `explicit-ai-${message.id}`),
+    });
     const scan = scanForInjection(message.subject, message.body, message.from);
     const warnings = [
       ...scan.matches,
@@ -1343,6 +1398,20 @@ export class DashboardService {
     const triage = mapIntelligenceToTriageRecommendation(message, intelligence);
     const proposed = triage?.suggestedAction ?? 'flag_for_review';
     const policyPreview = evaluateAction(message, triage, proposed);
+    const previewToolName = proposed === 'draft_reply' ? 'generate_local_draft' : 'analyze_inbox_message';
+    const gatekeeperPreview = await simulateDashboardPolicy({
+      bundle: this.gatekeeperBundle,
+      toolName: previewToolName,
+      classification: previewToolName === 'generate_local_draft' ? 'write' : 'read',
+      input: { messageId: message.id },
+      metadata: {
+        emailId: message.id,
+        target: 'local_only',
+        injectionSuspicious: scan.suspicious,
+        injectionMatches: scan.matches,
+        policyVerdict: policyPreview.verdict,
+      },
+    });
     const processingRecord = this.store.getByIdempotencyKey(computeIdempotencyKey(message)) ?? null;
     const draftBundle = this.draftService.getDraftBySourceEmail(message.id);
     const externalSync = draftBundle
@@ -1357,6 +1426,7 @@ export class DashboardService {
       advisoryNotice: AI_ADVISORY_NOTICE,
       securityWarnings: scan.matches,
       policyPreview,
+      gatekeeperPreview,
       processingRecord,
       draft: draftBundle?.draft ?? null,
       externalSync,
@@ -1546,7 +1616,20 @@ export class DashboardService {
 
     let persisted = this.snapshotStore.getAnalysis(msg.id, accountKey);
     if (!persisted) {
-      const outcome = await this.intelligence.analyze(msg, `dash-ai-${msg.id}`);
+      const outcome = await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'analyze_inbox_message',
+        classification: 'read',
+        riskLevel: 'low',
+        runId: `dash-ai-${msg.id}`,
+        input: { messageId: msg.id },
+        metadata: {
+          emailId: msg.id,
+          idempotencyKey: computeIdempotencyKey(msg),
+          target: 'local_only',
+        },
+        execute: async () => this.intelligence.analyze(msg, `dash-ai-${msg.id}`),
+      });
       const scan = scanForInjection(msg.subject, msg.body, msg.from);
       const warnings = [
         ...scan.matches,
@@ -1563,19 +1646,80 @@ export class DashboardService {
     };
   }
 
+  private scanMessageAndThreadForGatekeeper(
+    msg: NormalizedGmailMessage,
+    priorContext: DraftThreadContextMessage[],
+  ): string[] {
+    const matches = new Set<string>(scanForInjection(msg.subject, msg.body, msg.from).matches);
+    for (const tm of priorContext) {
+      for (const m of scanForInjection(tm.subject, tm.body, tm.from).matches) {
+        matches.add(`thread:${m}`);
+      }
+    }
+    return Array.from(matches);
+  }
+
+  private unwrapGatekeeperDomainError(err: unknown): never {
+    if (
+      err instanceof GatekeeperExecutionError &&
+      (err.cause instanceof DraftWorkflowError ||
+        err.cause instanceof GmailProviderError ||
+        err.cause instanceof RuntimeSafetyGuardError)
+    ) {
+      throw err.cause;
+    }
+    throw err;
+  }
+
   async generateDraftForMessage(
     messageId: string,
     opts: { explicitHumanRequest?: boolean } = {},
   ): Promise<GenerateDraftOutcome> {
     const { msg, priorContext, intelligenceOutcome } = await this.resolveMessageAndAnalysisForWrite(messageId);
-    return this.draftService.generateDraft({
-      email: msg,
-      threadId: msg.threadId,
-      threadContext: priorContext,
-      intelligenceOutcome,
-      sourceIdempotencyKey: computeIdempotencyKey(msg),
-      allowUncertainExplicitDraft: opts.explicitHumanRequest === true,
-    });
+    const sourceIdempotencyKey = computeIdempotencyKey(msg);
+    const injectionMatches = this.scanMessageAndThreadForGatekeeper(msg, priorContext);
+
+    try {
+      return await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'generate_local_draft',
+        classification: 'write',
+        riskLevel: 'medium',
+        runId: `draft-gen-${msg.id}-${randomUUID().slice(0, 8)}`,
+        input: {
+          messageId: msg.id,
+          threadId: msg.threadId,
+          explicitHumanRequest: opts.explicitHumanRequest === true,
+        },
+        metadata: {
+          emailId: msg.id,
+          idempotencyKey: sourceIdempotencyKey,
+          target: 'local_only',
+          injectionSuspicious: injectionMatches.length > 0,
+          injectionMatches,
+        },
+        execute: async () =>
+          this.draftService.generateDraft({
+            email: msg,
+            threadId: msg.threadId,
+            threadContext: priorContext,
+            intelligenceOutcome,
+            sourceIdempotencyKey,
+            allowUncertainExplicitDraft: opts.explicitHumanRequest === true,
+          }),
+      });
+    } catch (err) {
+      if (err instanceof GatekeeperDeniedError && injectionMatches.length > 0) {
+        return {
+          outcome: 'review_required',
+          reasons: [
+            `Blocked by HazelJS Gatekeeper: prompt-injection patterns detected in untrusted email or thread context (${injectionMatches.join(', ')}); draft generation refused.`,
+          ],
+          securityMatches: injectionMatches,
+        };
+      }
+      this.unwrapGatekeeperDomainError(err);
+    }
   }
 
   async generateDraftsForMockInbox(): Promise<{
@@ -1627,25 +1771,90 @@ export class DashboardService {
     return { created, duplicates, reviewRequired, failed, results };
   }
 
-  approveDraft(
+  async approveDraft(
     draftId: string,
     payload: {
       versionNumber: number;
       expectedContentHash: string;
       actor: string;
+      confirmedExactVersion?: boolean;
       expectedLockVersion?: number;
     },
   ) {
-    return this.draftService.approveDraft({
-      draftId,
-      versionNumber: payload.versionNumber,
-      expectedContentHash: payload.expectedContentHash,
-      actor: payload.actor,
-      expectedLockVersion: payload.expectedLockVersion,
-    });
+    const existing = this.draftService.getDraft(draftId);
+    const confirmedExactVersion = payload.confirmedExactVersion === true;
+    const contentHashMatches =
+      existing && existing.currentVersion.versionNumber === payload.versionNumber
+        ? existing.currentVersion.contentHash === payload.expectedContentHash
+        : undefined;
+    const draftInjection = existing
+      ? scanForInjection(
+          existing.currentVersion.subject,
+          existing.currentVersion.body,
+          existing.currentVersion.recipient,
+        )
+      : { suspicious: false, matches: [] };
+
+    try {
+      return await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'approve_local_draft',
+        classification: 'write',
+        riskLevel: 'high',
+        runId: `draft-approve-${draftId}-v${payload.versionNumber}`,
+        delegatedUserId: payload.actor,
+        input: {
+          draftId,
+          versionNumber: payload.versionNumber,
+          expectedContentHash: payload.expectedContentHash,
+          actor: payload.actor,
+          confirmedExactVersion,
+          ...(payload.expectedLockVersion !== undefined
+            ? { expectedLockVersion: payload.expectedLockVersion }
+            : {}),
+        },
+        metadata: {
+          emailId: existing?.draft.sourceEmailId ?? draftId,
+          idempotencyKey: existing?.draft.sourceIdempotencyKey ?? null,
+          attempt: payload.versionNumber,
+          target: 'local_only',
+          draftId,
+          versionNumber: payload.versionNumber,
+          contentHashMatches,
+          confirmedExactVersion,
+          injectionSuspicious: draftInjection.suspicious,
+          injectionMatches: draftInjection.matches,
+        },
+        execute: () =>
+          this.draftService.approveDraft({
+            draftId,
+            versionNumber: payload.versionNumber,
+            expectedContentHash: payload.expectedContentHash,
+            actor: payload.actor,
+            expectedLockVersion: payload.expectedLockVersion,
+          }),
+      });
+    } catch (err) {
+      if (err instanceof GatekeeperDeniedError) {
+        if (!isValidHumanActor(payload.actor)) {
+          throw new DraftWorkflowError(
+            'INVALID_ACTOR',
+            `Approval denied by HazelJS Gatekeeper: actor "${payload.actor}" is not a valid human reviewer.`,
+          );
+        }
+        if (contentHashMatches === false) {
+          throw new DraftWorkflowError(
+            'CONTENT_HASH_MISMATCH',
+            'Approval denied by HazelJS Gatekeeper: expectedContentHash does not match the current draft version.',
+          );
+        }
+        throw err;
+      }
+      this.unwrapGatekeeperDomainError(err);
+    }
   }
 
-  rejectDraft(
+  async rejectDraft(
     draftId: string,
     payload: {
       versionNumber: number;
@@ -1654,13 +1863,49 @@ export class DashboardService {
       expectedLockVersion?: number;
     },
   ) {
-    return this.draftService.rejectDraft({
-      draftId,
-      versionNumber: payload.versionNumber,
-      actor: payload.actor,
-      reason: payload.reason,
-      expectedLockVersion: payload.expectedLockVersion,
-    });
+    const existing = this.draftService.getDraft(draftId);
+    try {
+      return await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'reject_local_draft',
+        classification: 'write',
+        riskLevel: 'low',
+        runId: `draft-reject-${draftId}-v${payload.versionNumber}`,
+        delegatedUserId: payload.actor,
+        input: {
+          draftId,
+          versionNumber: payload.versionNumber,
+          actor: payload.actor,
+          ...(payload.expectedLockVersion !== undefined
+            ? { expectedLockVersion: payload.expectedLockVersion }
+            : {}),
+        },
+        metadata: {
+          emailId: existing?.draft.sourceEmailId ?? draftId,
+          idempotencyKey: existing?.draft.sourceIdempotencyKey ?? null,
+          attempt: payload.versionNumber,
+          target: 'local_only',
+          draftId,
+          versionNumber: payload.versionNumber,
+        },
+        execute: () =>
+          this.draftService.rejectDraft({
+            draftId,
+            versionNumber: payload.versionNumber,
+            actor: payload.actor,
+            reason: payload.reason,
+            expectedLockVersion: payload.expectedLockVersion,
+          }),
+      });
+    } catch (err) {
+      if (err instanceof GatekeeperDeniedError && !isValidHumanActor(payload.actor)) {
+        throw new DraftWorkflowError(
+          'INVALID_ACTOR',
+          `Rejection denied by HazelJS Gatekeeper: actor "${payload.actor}" is not a valid human reviewer.`,
+        );
+      }
+      this.unwrapGatekeeperDomainError(err);
+    }
   }
 
   async requestAndOptionallyGenerateRevision(
@@ -1676,13 +1921,42 @@ export class DashboardService {
     revisionRequest: ReturnType<EmailDraftingService['requestRevision']>;
     generated?: GenerateDraftOutcome;
   }> {
-    const revisionRequest = this.draftService.requestRevision({
-      draftId,
-      versionNumber: payload.versionNumber,
-      actor: payload.actor,
-      instructions: payload.instructions,
-      expectedLockVersion: payload.expectedLockVersion,
-    });
+    const existing = this.draftService.getDraft(draftId);
+    let revisionRequest: ReturnType<EmailDraftingService['requestRevision']>;
+    try {
+      revisionRequest = await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'revise_local_draft',
+        classification: 'write',
+        riskLevel: 'medium',
+        runId: `draft-revise-req-${draftId}-v${payload.versionNumber}`,
+        delegatedUserId: payload.actor,
+        input: {
+          draftId,
+          versionNumber: payload.versionNumber,
+          actor: payload.actor,
+          phase: 'request',
+        },
+        metadata: {
+          emailId: existing?.draft.sourceEmailId ?? draftId,
+          idempotencyKey: existing?.draft.sourceIdempotencyKey ?? null,
+          attempt: payload.versionNumber,
+          target: 'local_only',
+          draftId,
+          versionNumber: payload.versionNumber,
+        },
+        execute: () =>
+          this.draftService.requestRevision({
+            draftId,
+            versionNumber: payload.versionNumber,
+            actor: payload.actor,
+            instructions: payload.instructions,
+            expectedLockVersion: payload.expectedLockVersion,
+          }),
+      });
+    } catch (err) {
+      this.unwrapGatekeeperDomainError(err);
+    }
 
     if (payload.generateNow === false) {
       return { revisionRequest };
@@ -1700,13 +1974,51 @@ export class DashboardService {
     const { msg, priorContext, intelligenceOutcome } = await this.resolveMessageAndAnalysisForWrite(
       bundle.draft.sourceEmailId,
     );
-    return this.draftService.generateRevision({
-      draftId,
-      sourceEmail: msg,
-      threadContext: priorContext,
-      intelligenceOutcome,
-      allowUncertainExplicitDraft: true,
-    });
+    const injectionMatches = this.scanMessageAndThreadForGatekeeper(msg, priorContext);
+
+    try {
+      return await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'revise_local_draft',
+        classification: 'write',
+        riskLevel: 'medium',
+        runId: `draft-revise-gen-${draftId}-v${bundle.draft.currentVersion + 1}`,
+        input: {
+          draftId,
+          sourceEmailId: msg.id,
+          nextVersion: bundle.draft.currentVersion + 1,
+          phase: 'generate',
+        },
+        metadata: {
+          emailId: msg.id,
+          idempotencyKey: bundle.draft.sourceIdempotencyKey,
+          attempt: bundle.draft.currentVersion + 1,
+          target: 'local_only',
+          draftId,
+          injectionSuspicious: injectionMatches.length > 0,
+          injectionMatches,
+        },
+        execute: async () =>
+          this.draftService.generateRevision({
+            draftId,
+            sourceEmail: msg,
+            threadContext: priorContext,
+            intelligenceOutcome,
+            allowUncertainExplicitDraft: true,
+          }),
+      });
+    } catch (err) {
+      if (err instanceof GatekeeperDeniedError && injectionMatches.length > 0) {
+        return {
+          outcome: 'review_required',
+          reasons: [
+            `Blocked by HazelJS Gatekeeper: prompt-injection patterns detected in untrusted email or thread context (${injectionMatches.join(', ')}); revision generation refused.`,
+          ],
+          securityMatches: injectionMatches,
+        };
+      }
+      this.unwrapGatekeeperDomainError(err);
+    }
   }
 
   listApprovalHistory(limit = 150): DraftDecisionHistoryEntry[] {
