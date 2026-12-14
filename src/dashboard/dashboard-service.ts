@@ -34,6 +34,8 @@ import type {
 } from '../ai/types';
 import type { ApprovalProvider } from '../approval/approval';
 import { loadRuntimeConfig, RuntimeSafetyGuardError, type RuntimeSafetyConfig } from '../config/runtime-config';
+import { extractEmailSignals } from '../context/email-intelligence-extractor';
+import { retrieveRelatedEmailContext, type RelatedContextSnippet } from '../context/related-context';
 import { EmailDraftingService } from '../drafts/draft-service';
 import { isValidHumanActor } from '../drafts/validation';
 import {
@@ -64,6 +66,11 @@ import type {
   NormalizedGmailMessage,
 } from '../gmail/types';
 import {
+  SqliteFollowUpStore,
+  type FollowUpStatus,
+  type PersistedFollowUpState,
+} from '../persistence/followup-store';
+import {
   DEFAULT_ACCOUNT_KEY,
   SqliteMailboxSnapshotStore,
   type PersistedMailboxSyncState,
@@ -92,6 +99,7 @@ import type {
   DashboardAiAnalysisItem,
   DashboardDraftDetailResponse,
   DashboardDraftSummary,
+  DashboardFollowUpItem,
   DashboardInboxItem,
   DashboardMessageDetailResponse,
   DashboardOverviewResponse,
@@ -246,6 +254,7 @@ export interface DashboardServiceOptions {
 export class DashboardService {
   readonly store: SqliteMailOpsStore;
   readonly snapshotStore: SqliteMailboxSnapshotStore;
+  readonly followUpStore: SqliteFollowUpStore;
   readonly externalDraftLedger: SqliteExternalDraftLedger;
   readonly pipeline: EmailOperationsPipeline;
   readonly mailbox: GmailMailboxService;
@@ -277,6 +286,7 @@ export class DashboardService {
     }
 
     this.snapshotStore = new SqliteMailboxSnapshotStore(this.store);
+    this.followUpStore = new SqliteFollowUpStore(this.store);
     this.externalDraftLedger = new SqliteExternalDraftLedger(this.store);
 
     this.aiProvider = opts.aiProvider ?? createAiProviderFromConfig(this.runtimeConfig);
@@ -541,6 +551,7 @@ export class DashboardService {
     let cacheCleared = false;
     if (opts.clearLocalCache && before.accountKey.startsWith('gmail:') && before.accountKey !== UNAUTHENTICATED_LIVE_ACCOUNT_KEY) {
       this.snapshotStore.clearAccount(before.accountKey);
+      this.followUpStore.clearAccount(before.accountKey);
       cacheCleared = true;
     }
 
@@ -1201,8 +1212,27 @@ export class DashboardService {
     let analyzedEmails = 0;
     let replySuggestedEmails = 0;
     const unreadEmails = messages.filter((m) => m.isUnread).length;
+    const allMessages = this.snapshotStore.listMessages(500, accountKey);
+    const followUpStates = this.followUpStore.listStateMap(accountKey);
+    const threadMap = new Map<string, NormalizedGmailMessage[]>();
+    for (const m of allMessages) {
+      if (!m.threadId) continue;
+      const arr = threadMap.get(m.threadId);
+      if (arr) arr.push(m);
+      else threadMap.set(m.threadId, [m]);
+    }
+
+    let openFollowUps = 0;
     for (const msg of messages) {
       const a = analysesById.get(msg.id);
+      const signals = extractEmailSignals(msg, threadMap.get(msg.threadId) ?? [msg], a?.outcome ?? null);
+      const persistedState = followUpStates.get(msg.id);
+      if (signals.needsFollowUp) {
+        const effStatus: FollowUpStatus = persistedState?.status ?? 'open';
+        if (effStatus === 'open') openFollowUps++;
+      } else if (persistedState?.status === 'open') {
+        openFollowUps++;
+      }
       if (a && a.outcome.status !== 'failed') {
         analyzedEmails++;
         if (a.outcome.status === 'ok' || a.outcome.status === 'needs_review') {
@@ -1256,6 +1286,7 @@ export class DashboardService {
         revisionRequestedDrafts: drafts.filter((d) => d.status === 'revision_requested').length,
         failedOrFlaggedMessages,
         securityFlaggedInboxEmails,
+        openFollowUps,
         totalAuditEvents: allAudit.length,
       },
       mailbox: mailboxMeta,
@@ -1272,10 +1303,19 @@ export class DashboardService {
   async listInbox(filter: { q?: string; category?: string; priority?: string } = {}): Promise<DashboardInboxItem[]> {
     const { accountKey } = await this.resolveActiveAccountKey();
     const messages = this.listStoredInboxMessages(accountKey);
+    const allMessages = this.snapshotStore.listMessages(500, accountKey);
     const analysesById = this.snapshotStore.listAnalysesMap(accountKey);
+    const followUpStates = this.followUpStore.listStateMap(accountKey);
     const recordsByEmailId = new Map(this.store.listRecords({ limit: 500 }).map((r) => [r.emailId, r]));
     const draftsByEmailId = new Map(this.draftService.listDrafts({ limit: 500 }).map((d) => [d.sourceEmailId, d]));
     const syncByDraftId = this.externalDraftLedger.listLatestSyncByDraftMap();
+    const threadMap = new Map<string, NormalizedGmailMessage[]>();
+    for (const m of allMessages) {
+      if (!m.threadId) continue;
+      const arr = threadMap.get(m.threadId);
+      if (arr) arr.push(m);
+      else threadMap.set(m.threadId, [m]);
+    }
 
     const items: DashboardInboxItem[] = [];
     for (const msg of messages) {
@@ -1331,6 +1371,12 @@ export class DashboardService {
       );
 
       const extSync = draft ? syncByDraftId.get(draft.draftId) : undefined;
+      const signals = extractEmailSignals(msg, threadMap.get(msg.threadId) ?? [msg], outcome);
+      const persistedFollowUp = followUpStates.get(msg.id);
+      const hasFollowUp = signals.needsFollowUp || persistedFollowUp?.status === 'open';
+      const followUpStatus: FollowUpStatus | null = hasFollowUp
+        ? (persistedFollowUp?.status ?? 'open')
+        : (persistedFollowUp?.status ?? null);
 
       items.push({
         id: msg.id,
@@ -1347,6 +1393,10 @@ export class DashboardService {
         ai: aiSummary,
         securityWarnings: warnings,
         processingStatus: rec?.status ?? null,
+        questionCount: signals.questionsAsked.length,
+        deadlines: signals.deadlines,
+        hasFollowUp: followUpStatus === 'open',
+        followUpStatus,
         draft: draft
           ? {
               draftId: draft.draftId,
@@ -1391,6 +1441,7 @@ export class DashboardService {
     }
 
     const threadMessages = this.snapshotStore.getThreadMessages(message.threadId, accountKey);
+    const allAccountMessages = this.snapshotStore.listMessages(500, accountKey);
     const persistedAnalysis = this.snapshotStore.getAnalysis(message.id, accountKey);
     const analyzed = persistedAnalysis !== null;
     const intelligence = persistedAnalysis?.outcome ?? fallbackNotAnalyzedOutcome();
@@ -1412,6 +1463,15 @@ export class DashboardService {
         policyVerdict: policyPreview.verdict,
       },
     });
+    const extractedSignals = extractEmailSignals(
+      message,
+      threadMessages.length > 0 ? threadMessages : [message],
+      analyzed ? intelligence : null,
+    );
+    const relatedContext = scan.suspicious
+      ? []
+      : retrieveRelatedEmailContext(message, allAccountMessages, { maxResults: 3 });
+    const followUpState = this.followUpStore.getState(message.id, accountKey);
     const processingRecord = this.store.getByIdempotencyKey(computeIdempotencyKey(message)) ?? null;
     const draftBundle = this.draftService.getDraftBySourceEmail(message.id);
     const externalSync = draftBundle
@@ -1427,10 +1487,156 @@ export class DashboardService {
       securityWarnings: scan.matches,
       policyPreview,
       gatekeeperPreview,
+      extractedSignals,
+      relatedContext,
+      followUpState,
       processingRecord,
       draft: draftBundle?.draft ?? null,
       externalSync,
     };
+  }
+
+  /**
+   * Read-only Follow-Ups list derived deterministically from SQLite snapshots, cached AI
+   * analyses, grounded signal extraction, and persisted follow-up states.
+   * NEVER invokes Gmail or Gemini providers.
+   */
+  async listFollowUps(filter: {
+    status?: FollowUpStatus | 'all';
+  } = {}): Promise<DashboardFollowUpItem[]> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const messages = this.listStoredInboxMessages(accountKey);
+    const allMessages = this.snapshotStore.listMessages(500, accountKey);
+    const analysesById = this.snapshotStore.listAnalysesMap(accountKey);
+    const followUpStates = this.followUpStore.listStateMap(accountKey);
+    const draftsByEmailId = new Map(this.draftService.listDrafts({ limit: 500 }).map((d) => [d.sourceEmailId, d]));
+
+    const threadMap = new Map<string, NormalizedGmailMessage[]>();
+    for (const m of allMessages) {
+      if (!m.threadId) continue;
+      const arr = threadMap.get(m.threadId);
+      if (arr) arr.push(m);
+      else threadMap.set(m.threadId, [m]);
+    }
+
+    const wantedStatus = filter.status ?? 'open';
+    const items: DashboardFollowUpItem[] = [];
+
+    for (const msg of messages) {
+      const persistedAnalysis = analysesById.get(msg.id);
+      const outcome = persistedAnalysis?.outcome ?? null;
+      const signals = extractEmailSignals(msg, threadMap.get(msg.threadId) ?? [msg], outcome);
+      const persistedState = followUpStates.get(msg.id);
+
+      if (!signals.needsFollowUp && !persistedState) continue;
+
+      const status: FollowUpStatus = persistedState?.status ?? 'open';
+      if (wantedStatus !== 'all' && status !== wantedStatus) continue;
+
+      const aiRes = outcome && (outcome.status === 'ok' || outcome.status === 'needs_review') ? outcome.result : null;
+      const draft = draftsByEmailId.get(msg.id);
+
+      items.push({
+        messageId: msg.id,
+        threadId: msg.threadId,
+        from: msg.from,
+        subject: msg.subject,
+        receivedAt: msg.receivedAt,
+        status,
+        followUpCategory: signals.followUpCategory ?? 'follow_up_later',
+        followUpReason: signals.followUpReason ?? 'Tracked manually for follow-up.',
+        questionsAsked: signals.questionsAsked,
+        deadlines: signals.deadlines,
+        commitments: signals.commitments,
+        priority: aiRes?.priority ?? (signals.deadlines.length > 0 ? 'high' : 'normal'),
+        category: aiRes?.category ?? 'other',
+        suggestedNextAction: aiRes?.suggestedNextAction ?? 'follow_up_later',
+        note: persistedState?.note ?? null,
+        updatedAt: persistedState?.updatedAt ?? null,
+        updatedBy: persistedState?.updatedBy ?? null,
+        draft: draft
+          ? {
+              draftId: draft.draftId,
+              status: draft.status,
+              currentVersion: draft.currentVersion,
+            }
+          : null,
+      });
+    }
+
+    const prioRank: Record<string, number> = { critical: 0, high: 1, normal: 2, low: 3 };
+    items.sort((a, b) => {
+      const pd = (prioRank[a.priority] ?? 2) - (prioRank[b.priority] ?? 2);
+      if (pd !== 0) return pd;
+      if (a.deadlines.length !== b.deadlines.length) return b.deadlines.length - a.deadlines.length;
+      return (b.receivedAt ?? '').localeCompare(a.receivedAt ?? '');
+    });
+    return items;
+  }
+
+  /**
+   * Updates local SQLite follow-up status (`open` | `completed` | `dismissed`) under native
+   * HazelJS Gatekeeper governance (`update_followup_status`). Never modifies Gmail.
+   */
+  async updateFollowUpStatus(
+    messageId: string,
+    payload: { status: FollowUpStatus; actor?: string; note?: string },
+  ): Promise<PersistedFollowUpState> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const message = this.snapshotStore.getMessage(messageId, accountKey);
+    if (!message) {
+      throw new GmailProviderError({
+        code: 'MESSAGE_NOT_FOUND',
+        providerName: this.mailbox.provider.name,
+        statusCode: 404,
+        message: `Message "${messageId}" was not found in the active mailbox snapshot.`,
+      });
+    }
+
+    const actor = payload.actor?.trim() || undefined;
+    try {
+      return await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'update_followup_status',
+        classification: 'write',
+        riskLevel: 'low',
+        runId: `followup-${messageId}-${randomUUID().slice(0, 8)}`,
+        delegatedUserId: actor,
+        input: {
+          messageId,
+          status: payload.status,
+          ...(actor ? { actor } : {}),
+        },
+        metadata: {
+          emailId: messageId,
+          idempotencyKey: computeIdempotencyKey(message),
+          target: 'local_only',
+        },
+        execute: () => {
+          const updated = this.followUpStore.upsertState({
+            messageId,
+            status: payload.status,
+            note: payload.note ?? null,
+            updatedBy: actor ?? null,
+            accountKey,
+          });
+          this.recordAuditSafe('followup_status_updated', {
+            messageId,
+            status: payload.status,
+            ...(actor ? { actor } : {}),
+          });
+          return updated;
+        },
+      });
+    } catch (err) {
+      if (err instanceof GatekeeperDeniedError && actor && !isValidHumanActor(actor)) {
+        throw new DraftWorkflowError(
+          'INVALID_ACTOR',
+          `Follow-up update denied by HazelJS Gatekeeper: actor "${actor}" is not a valid human name.`,
+        );
+      }
+      this.unwrapGatekeeperDomainError(err);
+    }
   }
 
   /**
@@ -1563,6 +1769,7 @@ export class DashboardService {
 
     const sourceEmail = this.snapshotStore.getMessage(bundle.draft.sourceEmailId, accountKey);
     let threadContext: NormalizedGmailMessage[] = [];
+    let relatedContext: RelatedContextSnippet[] = [];
     let intelligence: EmailIntelligenceOutcome | null = null;
     let sourceEmailWarning: string | null = null;
     let threadContextWarning: string | null = null;
@@ -1574,6 +1781,8 @@ export class DashboardService {
         threadContextWarning = 'Thread snapshot is currently unavailable; run an inbox sync to refresh thread context.';
       }
       intelligence = this.snapshotStore.getAnalysis(sourceEmail.id, accountKey)?.outcome ?? null;
+      const allMsgs = this.snapshotStore.listMessages(500, accountKey);
+      relatedContext = retrieveRelatedEmailContext(sourceEmail, allMsgs, { maxResults: 3 });
     } else {
       sourceEmailWarning =
         `Source message "${bundle.draft.sourceEmailId}" is not present in the active mailbox snapshot ` +
@@ -1584,6 +1793,7 @@ export class DashboardService {
       bundle,
       sourceEmail,
       threadContext,
+      relatedContext,
       intelligence,
       externalSync,
       sourceEmailWarning,
@@ -1964,6 +2174,80 @@ export class DashboardService {
 
     const generated = await this.generateRevisionForDraft(draftId);
     return { revisionRequest, generated };
+  }
+
+  /**
+   * Direct human editing of a local draft (`POST /api/drafts/:id/edit`), governed by
+   * native HazelJS Gatekeeper (`edit_local_draft`). Saves as a new immutable version
+   * requiring fresh human approval; never auto-approves or modifies Gmail.
+   */
+  async editDraft(
+    draftId: string,
+    payload: {
+      actor: string;
+      subject: string;
+      body: string;
+      note?: string;
+      expectedLockVersion?: number;
+    },
+  ) {
+    const existing = this.draftService.getDraft(draftId);
+    const editScan = scanForInjection(payload.subject, payload.body);
+
+    try {
+      return await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'edit_local_draft',
+        classification: 'write',
+        riskLevel: 'medium',
+        runId: `draft-edit-${draftId}-v${(existing?.draft.currentVersion ?? 0) + 1}`,
+        delegatedUserId: payload.actor,
+        input: {
+          draftId,
+          actor: payload.actor,
+          subjectLength: payload.subject.trim().length,
+          bodyLength: payload.body.trim().length,
+          ...(payload.expectedLockVersion !== undefined
+            ? { expectedLockVersion: payload.expectedLockVersion }
+            : {}),
+        },
+        metadata: {
+          emailId: existing?.draft.sourceEmailId ?? draftId,
+          idempotencyKey: existing?.draft.sourceIdempotencyKey ?? null,
+          attempt: (existing?.draft.currentVersion ?? 0) + 1,
+          target: 'local_only',
+          draftId,
+          injectionSuspicious: editScan.suspicious,
+          injectionMatches: editScan.matches,
+        },
+        execute: () =>
+          this.draftService.editDraftManually({
+            draftId,
+            actor: payload.actor,
+            subject: payload.subject,
+            body: payload.body,
+            note: payload.note,
+            expectedLockVersion: payload.expectedLockVersion,
+          }),
+      });
+    } catch (err) {
+      if (err instanceof GatekeeperDeniedError) {
+        if (!isValidHumanActor(payload.actor)) {
+          throw new DraftWorkflowError(
+            'INVALID_ACTOR',
+            `Edit denied by HazelJS Gatekeeper: actor "${payload.actor}" is not a valid human reviewer.`,
+          );
+        }
+        if (editScan.suspicious) {
+          throw new DraftWorkflowError(
+            'SECURITY_BLOCKED',
+            `Edit denied by HazelJS Gatekeeper: suspicious instruction patterns detected (${editScan.matches.join(', ')}).`,
+          );
+        }
+        throw err;
+      }
+      this.unwrapGatekeeperDomainError(err);
+    }
   }
 
   async generateRevisionForDraft(draftId: string): Promise<GenerateDraftOutcome> {

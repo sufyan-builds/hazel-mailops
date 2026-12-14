@@ -237,6 +237,27 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     );
   }
 
+  const relatedHistory = (data.relatedContext || []).filter((r) => r.matchType === 'related_history');
+  if (relatedHistory.length > 0) {
+    const relNodes = relatedHistory.map((rel) => {
+      const rs = parseSender(rel.from);
+      return el(
+        'div',
+        { className: 'thread-card stack-sm' },
+        el(
+          'div',
+          { className: 'row-between' },
+          el('strong', { text: `${rs.name} — ${rel.subject}` }),
+          badge('Related local history', 'info'),
+        ),
+        el('div', { className: 'priority-row-meta', text: rel.snippet }),
+      );
+    });
+    originalPanel.appendChild(
+      disclosure(`Related local emails via HazelJS RAG (${relatedHistory.length})`, relNodes, false),
+    );
+  }
+
   const replyPanel = el('section', { className: 'card card-compact stack-sm' });
   replyPanel.appendChild(
     el(
@@ -416,6 +437,104 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     decisionBar.appendChild(reviewerStrip);
   }
   decisionBar.appendChild(inlineErr);
+
+  // Direct Manual Edit inline drawer (creates immutable new version pending fresh approval)
+  const editDrawer = el('div', { className: 'inline-drawer hidden' });
+  const editSubjectInput = el('input', {
+    id: 'edit-draft-subject-input',
+    type: 'text',
+    className: 'input',
+    value: ver.subject,
+    attrs: { 'aria-label': 'Edit reply subject', maxlength: '200' },
+  });
+  const editBodyTextarea = el('textarea', {
+    id: 'edit-draft-body-input',
+    className: 'textarea',
+    value: ver.body,
+    attrs: { 'aria-label': 'Edit reply body', rows: '7' },
+  });
+  const editNoteInput = el('input', {
+    id: 'edit-draft-note-input',
+    type: 'text',
+    className: 'input',
+    placeholder: 'Optional note on what you edited (saved in History)…',
+    attrs: { 'aria-label': 'Optional edit note', maxlength: '300' },
+  });
+  editDrawer.appendChild(el('strong', { text: 'Edit this reply directly' }));
+  editDrawer.appendChild(
+    el('p', {
+      className: 'card-sub',
+      text: `Saving creates Version ${draft.currentVersion + 1} locally for your review and fresh approval. Previous versions stay preserved in history.`,
+    }),
+  );
+  editDrawer.appendChild(el('label', { attrs: { for: 'edit-draft-subject-input' }, text: 'Subject' }));
+  editDrawer.appendChild(editSubjectInput);
+  editDrawer.appendChild(el('label', { attrs: { for: 'edit-draft-body-input' }, text: 'Reply text' }));
+  editDrawer.appendChild(editBodyTextarea);
+  editDrawer.appendChild(editNoteInput);
+  editDrawer.appendChild(
+    el(
+      'div',
+      { className: 'row-wrap' },
+      el('button', {
+        id: 'save-edited-draft-btn',
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        text: `Save Edited Reply (Version ${draft.currentVersion + 1})`,
+        on: {
+          click: async (e) => {
+            const actor = resolveValidatedActor();
+            if (!actor) return;
+            const subject = editSubjectInput.value.trim();
+            const body = editBodyTextarea.value.trim();
+            const note = editNoteInput.value.trim();
+            if (!subject) {
+              setInlineError('Please enter a subject line before saving.');
+              editSubjectInput.focus();
+              return;
+            }
+            if (body.length < 5) {
+              setInlineError('Reply text must be at least 5 characters.');
+              editBodyTextarea.focus();
+              return;
+            }
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            btn.textContent = 'Saving edited version…';
+            try {
+              const res = await apiPost(`/api/drafts/${encodeURIComponent(draft.draftId)}/edit`, {
+                actor,
+                subject,
+                body,
+                ...(note ? { note } : {}),
+                expectedLockVersion: draft.lockVersion,
+              });
+              const nextVer = res.bundle?.draft?.currentVersion ?? draft.currentVersion + 1;
+              showFeedback(
+                'success',
+                `Saved your edits as Version ${nextVer} locally. Review and approve Version ${nextVer} when ready (nothing was sent).`,
+              );
+              state.draftStatusFilter = 'pending_review';
+              state.selectedDraftId = draft.draftId;
+              window.history.replaceState(null, '', buildHash('drafts', draft.draftId));
+              if (draftsCtx) await draftsCtx.refreshCurrentView();
+            } catch (err) {
+              setInlineError(err.message);
+            } finally {
+              btn.disabled = false;
+              btn.textContent = `Save Edited Reply (Version ${draft.currentVersion + 1})`;
+            }
+          },
+        },
+      }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-ghost btn-sm',
+        text: 'Cancel',
+        on: { click: () => editDrawer.classList.add('hidden') },
+      }),
+    ),
+  );
 
   // Revision inline drawer (shared by pending_review and approved-revise)
   const revisionDrawer = el('div', { className: 'inline-drawer hidden' });
@@ -627,12 +746,28 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       },
     });
 
+    const editToggle = el('button', {
+      id: 'edit-draft-toggle-btn',
+      type: 'button',
+      className: 'btn btn-secondary',
+      text: 'Edit Reply',
+      on: {
+        click: () => {
+          revisionDrawer.classList.add('hidden');
+          rejectDrawer.classList.add('hidden');
+          editDrawer.classList.toggle('hidden');
+          if (!editDrawer.classList.contains('hidden')) editBodyTextarea.focus();
+        },
+      },
+    });
+
     const reviseToggle = el('button', {
       type: 'button',
       className: 'btn btn-secondary',
       text: 'Ask for Changes',
       on: {
         click: () => {
+          editDrawer.classList.add('hidden');
           rejectDrawer.classList.add('hidden');
           revisionDrawer.classList.toggle('hidden');
           if (!revisionDrawer.classList.contains('hidden')) revTextarea.focus();
@@ -646,6 +781,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       text: 'Reject',
       on: {
         click: () => {
+          editDrawer.classList.add('hidden');
           revisionDrawer.classList.add('hidden');
           rejectDrawer.classList.toggle('hidden');
           if (!rejectDrawer.classList.contains('hidden')) rejectTextarea.focus();
@@ -653,7 +789,8 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       },
     });
 
-    decisionBar.appendChild(el('div', { className: 'row-wrap' }, approveBtn, reviseToggle, rejectToggle));
+    decisionBar.appendChild(el('div', { className: 'row-wrap' }, approveBtn, editToggle, reviseToggle, rejectToggle));
+    decisionBar.appendChild(editDrawer);
     decisionBar.appendChild(revisionDrawer);
     decisionBar.appendChild(rejectDrawer);
   } else if (draft.status === 'approved') {
@@ -687,19 +824,59 @@ async function loadDraftReviewStudio(draftId, detailPane) {
           el('strong', { text: syncHeading }),
           el('span', { text: syncDetail }),
         ),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-secondary btn-sm',
-          text: `Write New Version (Version ${draft.currentVersion + 1})`,
-          on: {
-            click: () => {
-              revisionDrawer.classList.toggle('hidden');
-              if (!revisionDrawer.classList.contains('hidden')) revTextarea.focus();
+        el(
+          'div',
+          { className: 'row-wrap' },
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            text: 'Copy Reply Text',
+            on: {
+              click: async () => {
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(ver.body);
+                    showFeedback(
+                      'success',
+                      'Copied approved reply text to clipboard. Paste into Gmail whenever you choose to send it manually.',
+                    );
+                  } else {
+                    showFeedback('info', 'Select the reply text above to copy it manually.');
+                  }
+                } catch {
+                  showFeedback('info', 'Select the reply text above to copy it manually.');
+                }
+              },
             },
-          },
-        }),
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            text: `Edit as Version ${draft.currentVersion + 1}`,
+            on: {
+              click: () => {
+                revisionDrawer.classList.add('hidden');
+                editDrawer.classList.toggle('hidden');
+                if (!editDrawer.classList.contains('hidden')) editBodyTextarea.focus();
+              },
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm',
+            text: `Ask Hazel to Revise`,
+            on: {
+              click: () => {
+                editDrawer.classList.add('hidden');
+                revisionDrawer.classList.toggle('hidden');
+                if (!revisionDrawer.classList.contains('hidden')) revTextarea.focus();
+              },
+            },
+          }),
+        ),
       ),
     );
+    decisionBar.appendChild(editDrawer);
     decisionBar.appendChild(revisionDrawer);
   } else if (draft.status === 'revision_requested') {
     decisionBar.appendChild(

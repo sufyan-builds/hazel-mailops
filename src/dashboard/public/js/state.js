@@ -16,6 +16,7 @@ const REVIEWER_STORAGE_KEY = 'hazel.reviewerName';
 export const VALID_VIEWS = new Set([
   'my-day',
   'inbox',
+  'followups',
   'drafts',
   'intelligence',
   'activity',
@@ -36,6 +37,7 @@ export const state = {
   selectedMessageId: null,
   selectedDraftId: null,
   inboxFilter: { q: '', quick: 'all', category: 'all', priority: 'all' },
+  followUpFilter: 'open',
   aiFilter: { quick: 'all', category: 'all' },
   draftStatusFilter: 'pending_review',
   activityFilter: 'all',
@@ -58,6 +60,7 @@ export function saveReviewerName(name) {
 const ROUTE_ALIASES = {
   overview: 'my-day',
   today: 'my-day',
+  'follow-ups': 'followups',
   'review-replies': 'drafts',
   ai: 'intelligence',
   insights: 'intelligence',
@@ -98,6 +101,7 @@ export function buildHash(view, itemId = null) {
 
 export function navigateTo(view, opts = {}) {
   if (opts.draftStatus) state.draftStatusFilter = opts.draftStatus;
+  if (opts.followUpStatus) state.followUpFilter = opts.followUpStatus;
   if (opts.inboxQuick) state.inboxFilter.quick = opts.inboxQuick;
   if (opts.aiQuick) state.aiFilter.quick = opts.aiQuick;
   if (opts.auditScope) state.auditScope = opts.auditScope;

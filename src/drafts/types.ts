@@ -246,6 +246,15 @@ export interface GenerateRevisionInput {
   allowUncertainExplicitDraft?: boolean;
 }
 
+export interface ManualEditDraftInput {
+  draftId: string;
+  actor: string;
+  subject: string;
+  body: string;
+  note?: string;
+  expectedLockVersion?: number;
+}
+
 export interface DraftRecoveryResult {
   recoveredCount: number;
   recoveredDraftIds: string[];

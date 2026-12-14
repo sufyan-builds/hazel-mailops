@@ -80,7 +80,7 @@ export async function renderMyDay(container, ctx) {
   const emailsNoun = isLiveGmail ? 'emails' : 'sample emails';
   const analyzedCount = ov.counts?.analyzedEmails ?? inboxItems.filter((i) => i.ai.status !== 'not_analyzed').length;
   const unanalyzedCount = ov.counts?.unanalyzedEmails ?? Math.max(0, inboxItems.length - analyzedCount);
-  const replySuggestedCount = ov.counts?.replySuggestedEmails ?? followUpItems.length;
+  const openFollowUpsCount = ov.counts?.openFollowUps ?? followUpItems.length;
 
   // Surface partial or failed mailbox snapshot sync errors honestly
   if (ov.snapshotStatus && (ov.snapshotStatus.state === 'partial_error' || ov.snapshotStatus.state === 'failed')) {
@@ -287,14 +287,14 @@ export async function renderMyDay(container, ctx) {
       'button',
       {
         type: 'button',
-        className: 'summary-tile summary-tile-brand',
-        on: { click: () => navigateTo('inbox', { inboxQuick: 'reply' }) },
+        className: `summary-tile ${openFollowUpsCount > 0 ? 'summary-tile-brand' : 'summary-tile-positive'}`,
+        on: { click: () => navigateTo('followups', { followUpStatus: 'open' }) },
       },
-      el('span', { className: 'summary-tile-label', text: 'Reply Suggested' }),
-      el('span', { className: 'summary-tile-value', text: String(replySuggestedCount) }),
+      el('span', { className: 'summary-tile-label', text: 'Open Follow-Ups' }),
+      el('span', { className: 'summary-tile-value', text: String(openFollowUpsCount) }),
       el('span', {
         className: 'summary-tile-note',
-        text: `From ${analyzedCount} analyzed of ${ov.counts.totalMockEmails} ${emailsNoun}`,
+        text: openFollowUpsCount > 0 ? 'Questions, deadlines & requests' : 'All follow-ups handled',
       }),
     ),
     el(
@@ -584,6 +584,12 @@ export async function renderMyDay(container, ctx) {
                 ? badge(prio.label, prio.tone)
                 : null,
               !isSecurity ? badge(formatCategory(item.ai.category), 'neutral') : null,
+              !isSecurity && item.questionCount > 0
+                ? badge(`${item.questionCount} ${item.questionCount === 1 ? 'question' : 'questions'}`, 'info')
+                : null,
+              !isSecurity && (item.deadlines || []).length > 0
+                ? badge(`Timing: ${item.deadlines[0]}`, 'attention')
+                : null,
               badge(actionInfo.label, actionInfo.tone),
             ),
             el('div', {

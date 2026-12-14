@@ -51,6 +51,7 @@ import {
   type GenerateDraftInput,
   type GenerateDraftOutcome,
   type GenerateRevisionInput,
+  type ManualEditDraftInput,
   type RejectDraftInput,
   type RequestRevisionInput,
 } from './types';
@@ -1010,6 +1011,147 @@ export class EmailDraftingService {
     );
 
     return { outcome: 'created', bundle: updatedBundle };
+  }
+
+  /**
+   * Saves a direct human edit of a draft's subject and body as an immutable new version
+   * (`v(N+1)`) in `pending_review`. Validates human actor, header safety, prompt-injection
+   * hygiene, and secret hygiene. Never auto-approves or mutates previously approved versions.
+   */
+  editDraftManually(input: ManualEditDraftInput): DraftBundle {
+    if (!isValidHumanActor(input.actor)) {
+      throw new DraftWorkflowError(
+        'INVALID_ACTOR',
+        `Actor "${input.actor}" is not a valid human reviewer name.`,
+      );
+    }
+
+    const existing = this.draftStore.getDraft(input.draftId);
+    if (!existing) {
+      throw new DraftWorkflowError('DRAFT_NOT_FOUND', `Draft "${input.draftId}" not found.`);
+    }
+
+    const cleanSubject = input.subject.trim();
+    const cleanBody = input.body.trim();
+    if (!cleanSubject || cleanSubject.length > 200) {
+      throw new DraftWorkflowError(
+        'VALIDATION_FAILED',
+        'Edited subject must be between 1 and 200 characters.',
+      );
+    }
+    if (/[\r\n\0]/.test(cleanSubject)) {
+      throw new DraftWorkflowError(
+        'VALIDATION_FAILED',
+        'Edited subject contains forbidden newline or control characters.',
+      );
+    }
+    if (cleanBody.length < 5 || cleanBody.length > 4_000) {
+      throw new DraftWorkflowError(
+        'VALIDATION_FAILED',
+        'Edited reply body must be between 5 and 4,000 characters.',
+      );
+    }
+
+    const scan = scanForInjection(cleanSubject, cleanBody);
+    if (scan.suspicious) {
+      this.tryAuditBlocked({
+        idempotencyKey: existing.draft.sourceIdempotencyKey,
+        runId: existing.draft.draftId,
+        emailId: existing.draft.sourceEmailId,
+        attempt: existing.draft.currentVersion + 1,
+        outcome: 'manual_edit_injection_blocked',
+        details: { draftId: existing.draft.draftId, matches: scan.matches },
+      });
+      throw new DraftWorkflowError(
+        'SECURITY_BLOCKED',
+        `Edited draft contains suspicious instruction patterns (${scan.matches.join(', ')}) and was blocked.`,
+      );
+    }
+
+    const combinedText = `${cleanSubject}\n${cleanBody}`;
+    if (
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(combinedText) ||
+      /\b(sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|ya29\.[0-9A-Za-z\-_]+|AKIA[0-9A-Z]{16})\b/.test(
+        combinedText,
+      )
+    ) {
+      this.tryAuditBlocked({
+        idempotencyKey: existing.draft.sourceIdempotencyKey,
+        runId: existing.draft.draftId,
+        emailId: existing.draft.sourceEmailId,
+        attempt: existing.draft.currentVersion + 1,
+        outcome: 'manual_edit_secret_blocked',
+        details: { draftId: existing.draft.draftId },
+      });
+      throw new DraftWorkflowError(
+        'SECURITY_BLOCKED',
+        'Edited draft appears to contain a secret, API key, or private key and was blocked.',
+      );
+    }
+
+    const contentHash = computeDraftContentHash(
+      existing.currentVersion.recipient,
+      cleanSubject,
+      cleanBody,
+    );
+
+    return this.draftStore.addManualEditVersion(
+      {
+        draftId: existing.draft.draftId,
+        expectedLockVersion: input.expectedLockVersion,
+        contentHash,
+        subject: cleanSubject,
+        body: cleanBody,
+        actor: input.actor.trim(),
+        note: input.note?.trim() || null,
+      },
+      (bundle) => {
+        this.draftStore.appendDraftAudit({
+          idempotencyKey: bundle.draft.sourceIdempotencyKey,
+          runId: bundle.draft.draftId,
+          emailId: bundle.draft.sourceEmailId,
+          attempt: bundle.currentVersion.versionNumber,
+          eventType: 'draft_edited',
+          outcome: 'edited',
+          details: {
+            draftId: bundle.draft.draftId,
+            versionNumber: bundle.currentVersion.versionNumber,
+            previousVersionNumber: existing.draft.currentVersion,
+            contentHash,
+            actor: input.actor.trim(),
+          },
+        });
+        this.draftStore.appendDraftAudit({
+          idempotencyKey: bundle.draft.sourceIdempotencyKey,
+          runId: bundle.draft.draftId,
+          emailId: bundle.draft.sourceEmailId,
+          attempt: bundle.currentVersion.versionNumber,
+          eventType: 'draft_version_created',
+          outcome: 'version_created',
+          details: {
+            draftId: bundle.draft.draftId,
+            versionNumber: bundle.currentVersion.versionNumber,
+            previousVersionNumber: existing.draft.currentVersion,
+            contentHash,
+            providerName: 'human-editor',
+          },
+        });
+        this.draftStore.appendDraftAudit({
+          idempotencyKey: bundle.draft.sourceIdempotencyKey,
+          runId: bundle.draft.draftId,
+          emailId: bundle.draft.sourceEmailId,
+          attempt: bundle.currentVersion.versionNumber,
+          eventType: 'draft_pending_review',
+          outcome: 'pending_review',
+          details: {
+            draftId: bundle.draft.draftId,
+            versionNumber: bundle.currentVersion.versionNumber,
+            contentHash,
+            requiresHumanReview: true,
+          },
+        });
+      },
+    );
   }
 
   getDraft(draftId: string): DraftBundle | undefined {

@@ -36,11 +36,13 @@ import {
   AnalyzeMessagePayloadSchema,
   ApproveDraftPayloadSchema,
   DisconnectGmailPayloadSchema,
+  EditDraftPayloadSchema,
   EmptyObjectPayloadSchema,
   GenerateDraftPayloadSchema,
   RejectDraftPayloadSchema,
   RequestRevisionPayloadSchema,
   SyncInboxPayloadSchema,
+  UpdateFollowUpPayloadSchema,
   type AuditLogScope,
 } from './types';
 
@@ -71,6 +73,7 @@ const STATIC_ALLOWLIST: Readonly<Record<string, { file: string; contentType: str
   '/js/components.js': { file: 'js/components.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/my-day.js': { file: 'js/views/my-day.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/inbox.js': { file: 'js/views/inbox.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/followups.js': { file: 'js/views/followups.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/drafts.js': { file: 'js/views/drafts.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/intelligence.js': { file: 'js/views/intelligence.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/activity.js': { file: 'js/views/activity.js', contentType: 'application/javascript; charset=utf-8' },
@@ -477,6 +480,24 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
           return sendJson(res, 200, { snapshotStatus });
         }
 
+        if (method === 'GET' && pathname === '/api/followups') {
+          const rawStatus = (url.searchParams.get('status') ?? 'open').trim().toLowerCase();
+          if (!['open', 'completed', 'dismissed', 'all'].includes(rawStatus)) {
+            throw new HttpRequestError(400, 'INVALID_STATUS', `Unsupported follow-up status "${rawStatus}".`);
+          }
+          const items = await service.listFollowUps({
+            status: rawStatus as 'open' | 'completed' | 'dismissed' | 'all',
+          });
+          return sendJson(res, 200, { items, total: items.length });
+        }
+
+        const followUpStatusMatch = /^\/api\/followups\/([^/]+)\/status$/.exec(pathname);
+        if (method === 'POST' && followUpStatusMatch) {
+          const messageId = decodeSafePathSegment(followUpStatusMatch[1]);
+          const payload = await readStrictJsonBody(req, UpdateFollowUpPayloadSchema);
+          return sendJson(res, 200, await service.updateFollowUpStatus(messageId, payload));
+        }
+
         if (method === 'GET' && pathname === '/api/ai-analyses') {
           const reviewOnly = url.searchParams.get('reviewOnly') === 'true';
           const items = await service.listAiAnalyses({
@@ -538,6 +559,18 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
           const draftId = decodeSafePathSegment(draftRejectMatch[1]);
           const payload = await readStrictJsonBody(req, RejectDraftPayloadSchema);
           return sendJson(res, 200, await service.rejectDraft(draftId, payload));
+        }
+
+        const draftEditMatch = /^\/api\/drafts\/([^/]+)\/edit$/.exec(pathname);
+        if (method === 'POST' && draftEditMatch) {
+          const draftId = decodeSafePathSegment(draftEditMatch[1]);
+          const payload = await readStrictJsonBody(req, EditDraftPayloadSchema);
+          const bundle = await service.editDraft(draftId, payload);
+          return sendJson(res, 200, {
+            bundle,
+            localOnlyNotice:
+              'Edited reply saved as a new local version pending your review and approval. Nothing was sent.',
+          });
         }
 
         const draftReviseMatch = /^\/api\/drafts\/([^/]+)\/revise$/.exec(pathname);

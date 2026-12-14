@@ -64,8 +64,10 @@ export const DASHBOARD_GOVERNED_TOOLS = [
   'analyze_inbox_message',
   'generate_local_draft',
   'revise_local_draft',
+  'edit_local_draft',
   'approve_local_draft',
   'reject_local_draft',
+  'update_followup_status',
 ] as const;
 
 export type DashboardGovernedToolName = (typeof DASHBOARD_GOVERNED_TOOLS)[number];
@@ -301,6 +303,7 @@ export function buildMailOpsGatekeeperPolicies(
         tools: [
           'generate_local_draft',
           'revise_local_draft',
+          'edit_local_draft',
           'approve_local_draft',
           'draft_reply',
           'categorize',
@@ -363,7 +366,7 @@ export function buildMailOpsGatekeeperPolicies(
       priority: 65,
       match: {
         agents: [DASHBOARD_AGENT_ID],
-        tools: ['generate_local_draft', 'revise_local_draft', 'reject_local_draft'],
+        tools: ['generate_local_draft', 'revise_local_draft', 'edit_local_draft', 'reject_local_draft'],
       },
       rules: {
         allowWhen: ({ context, input }) => {
@@ -372,10 +375,35 @@ export function buildMailOpsGatekeeperPolicies(
           if (meta.target !== 'local_only' || runtimeConfig.allowEmailSending !== false) {
             return false;
           }
-          if (context.toolName === 'reject_local_draft') {
+          if (context.toolName === 'reject_local_draft' || context.toolName === 'edit_local_draft') {
             return typeof payload.actor === 'string' && isValidHumanActor(payload.actor);
           }
           return true;
+        },
+      },
+    },
+    {
+      id: 'mailops-allow-dashboard-followup-ops',
+      version: '1.0.0',
+      priority: 63,
+      match: {
+        agents: [DASHBOARD_AGENT_ID],
+        tools: ['update_followup_status'],
+      },
+      rules: {
+        allowWhen: ({ context, input }) => {
+          const meta = readMeta(context);
+          const payload = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+          if (meta.target !== 'local_only' || runtimeConfig.allowEmailSending !== false) {
+            return false;
+          }
+          const validStatus =
+            payload.status === 'open' || payload.status === 'completed' || payload.status === 'dismissed';
+          const validMsg = typeof payload.messageId === 'string' && payload.messageId.trim().length > 0;
+          const validActor =
+            payload.actor === undefined ||
+            (typeof payload.actor === 'string' && isValidHumanActor(payload.actor));
+          return validStatus && validMsg && validActor;
         },
       },
     },

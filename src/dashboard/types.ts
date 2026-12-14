@@ -5,6 +5,8 @@
 import { z } from 'zod';
 import type { AiProviderStatusSummary } from '../ai/provider-factory';
 import type { AiProviderMode, EmailIntelligenceOutcome } from '../ai/types';
+import type { ExtractedEmailSignals, FollowUpCategory } from '../context/email-intelligence-extractor';
+import type { RelatedContextSnippet } from '../context/related-context';
 import type { ExternalDraftStatusSummary } from '../drafts/external-draft-ledger';
 import type {
   DraftBundle,
@@ -19,6 +21,7 @@ import type {
   GmailSyncStatus,
   NormalizedGmailMessage,
 } from '../gmail/types';
+import type { FollowUpStatus, PersistedFollowUpState } from '../persistence/followup-store';
 import type { PersistedMailboxSyncState } from '../persistence/mailbox-snapshot-store';
 import type { AuditEvent, ProcessingRecord } from '../persistence/types';
 import type { GatekeeperPreviewSummary } from '../policy/hazel-gatekeeper';
@@ -59,6 +62,24 @@ export const RequestRevisionPayloadSchema = z
     instructions: z.string().trim().min(3).max(400),
     expectedLockVersion: z.number().int().min(1).max(100_000).optional(),
     generateNow: z.boolean().optional(),
+  })
+  .strict();
+
+export const EditDraftPayloadSchema = z
+  .object({
+    actor: z.string().trim().min(2).max(80),
+    subject: z.string().trim().min(1).max(200),
+    body: z.string().trim().min(5).max(4_000),
+    note: z.string().trim().max(300).optional(),
+    expectedLockVersion: z.number().int().min(1).max(100_000).optional(),
+  })
+  .strict();
+
+export const UpdateFollowUpPayloadSchema = z
+  .object({
+    status: z.enum(['open', 'completed', 'dismissed']),
+    actor: z.string().trim().min(2).max(80).optional(),
+    note: z.string().trim().max(300).optional(),
   })
   .strict();
 
@@ -124,6 +145,7 @@ export interface DashboardOverviewResponse {
     revisionRequestedDrafts: number;
     failedOrFlaggedMessages: number;
     securityFlaggedInboxEmails: number;
+    openFollowUps: number;
     totalAuditEvents: number;
   };
   mailbox: GmailMailboxMetadata;
@@ -157,6 +179,10 @@ export interface DashboardInboxItem {
   };
   securityWarnings: string[];
   processingStatus: ProcessingRecord['status'] | null;
+  questionCount: number;
+  deadlines: string[];
+  hasFollowUp: boolean;
+  followUpStatus: FollowUpStatus | null;
   draft: {
     draftId: string;
     status: DraftStatus;
@@ -175,9 +201,37 @@ export interface DashboardMessageDetailResponse {
   securityWarnings: string[];
   policyPreview: PolicyDecision;
   gatekeeperPreview?: GatekeeperPreviewSummary;
+  extractedSignals: ExtractedEmailSignals;
+  relatedContext: RelatedContextSnippet[];
+  followUpState: PersistedFollowUpState | null;
   processingRecord: ProcessingRecord | null;
   draft: DraftRecord | null;
   externalSync: ExternalDraftStatusSummary | null;
+}
+
+export interface DashboardFollowUpItem {
+  messageId: string;
+  threadId: string;
+  from: string;
+  subject: string;
+  receivedAt: string | null;
+  status: FollowUpStatus;
+  followUpCategory: FollowUpCategory;
+  followUpReason: string;
+  questionsAsked: string[];
+  deadlines: string[];
+  commitments: string[];
+  priority: string;
+  category: string;
+  suggestedNextAction: string;
+  note: string | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  draft: {
+    draftId: string;
+    status: DraftStatus;
+    currentVersion: number;
+  } | null;
 }
 
 export interface DashboardAiAnalysisItem {
@@ -198,6 +252,7 @@ export interface DashboardDraftDetailResponse {
   bundle: DraftBundle;
   sourceEmail: NormalizedGmailMessage | null;
   threadContext: NormalizedGmailMessage[];
+  relatedContext?: RelatedContextSnippet[];
   intelligence: EmailIntelligenceOutcome | null;
   externalSync: ExternalDraftStatusSummary;
   sourceEmailWarning: string | null;

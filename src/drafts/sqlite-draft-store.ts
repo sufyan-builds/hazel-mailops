@@ -221,6 +221,16 @@ export interface AddRevisionVersionInput {
   revisionInstruction: string;
 }
 
+export interface AddManualEditVersionInput {
+  draftId: string;
+  expectedLockVersion?: number;
+  contentHash: string;
+  subject: string;
+  body: string;
+  actor: string;
+  note?: string | null;
+}
+
 export interface RecordDraftDecisionInput {
   draftId: string;
   versionNumber: number;
@@ -480,6 +490,139 @@ export class SqliteDraftStore {
       const bundle = this.getBundleInternal(input.draftId);
       if (!bundle) {
         throw new DraftWorkflowError('PERSISTENCE_ERROR', `Failed to load revised draft ${input.draftId}.`);
+      }
+      onInTransaction?.(bundle);
+      return bundle;
+    });
+  }
+
+  /**
+   * Atomically creates `versionNumber + 1` from a direct human edit of subject/body.
+   * Preserves all previous versions intact (NEVER mutates an `approved` version row),
+   * transitions the draft into `pending_review` with `approved_version = NULL` so the
+   * edited text requires explicit fresh approval against its new SHA-256 `contentHash`.
+   */
+  addManualEditVersion(
+    input: AddManualEditVersionInput,
+    onInTransaction?: (bundle: DraftBundle) => void,
+  ): DraftBundle {
+    return this.inImmediateTransaction(() => {
+      const draftRow = this.db.prepare('SELECT * FROM drafts WHERE draft_id = ?').get(input.draftId);
+      if (!draftRow) {
+        throw new DraftWorkflowError('DRAFT_NOT_FOUND', `Draft "${input.draftId}" not found.`);
+      }
+      const draft = rowToDraft(draftRow);
+      if (input.expectedLockVersion !== undefined && draft.lockVersion !== input.expectedLockVersion) {
+        throw new DraftWorkflowError(
+          'CONCURRENT_MODIFICATION',
+          `Draft "${input.draftId}" was modified concurrently (expected lock ${input.expectedLockVersion}, found ${draft.lockVersion}).`,
+        );
+      }
+      if (
+        draft.status !== 'pending_review' &&
+        draft.status !== 'revision_requested' &&
+        draft.status !== 'approved'
+      ) {
+        throw new DraftWorkflowError(
+          'INVALID_TRANSITION',
+          `Draft "${input.draftId}" cannot be edited while in "${draft.status}" status.`,
+        );
+      }
+
+      const prevVerRow = this.db
+        .prepare('SELECT * FROM draft_versions WHERE draft_id = ? AND version_number = ?')
+        .get(input.draftId, draft.currentVersion) as SqlRow | undefined;
+      if (!prevVerRow) {
+        throw new DraftWorkflowError(
+          'VERSION_NOT_FOUND',
+          `Current version v${draft.currentVersion} not found for draft "${input.draftId}".`,
+        );
+      }
+      const prevVer = rowToVersion(prevVerRow);
+
+      const now = new Date().toISOString();
+      const nextVersion = draft.currentVersion + 1;
+      const editNote = input.note?.trim()
+        ? redactSensitiveText(`Manual edit by ${input.actor}: ${input.note.trim()}`, 400)
+        : redactSensitiveText(`Manual edit by ${input.actor}`, 400);
+
+      // Mark previous version superseded ONLY if not already an immutable approved version.
+      this.db
+        .prepare(
+          `UPDATE draft_versions
+              SET status = 'superseded'
+            WHERE draft_id = ?
+              AND version_number = ?
+              AND status != 'approved'`,
+        )
+        .run(input.draftId, draft.currentVersion);
+
+      this.db
+        .prepare(
+          `INSERT INTO draft_versions (
+             draft_id, version_number, content_hash, recipient, subject, body, explanation,
+             missing_information_json, security_warnings_json, confidence, requires_human_review,
+             validation_passed, validation_errors_json, provider_name, provider_mode,
+             revision_instruction, status, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 1, 1, '[]', 'human-editor', ?, ?, 'pending_review', ?)`,
+        )
+        .run(
+          input.draftId,
+          nextVersion,
+          input.contentHash,
+          prevVer.recipient,
+          input.subject,
+          input.body,
+          redactSensitiveText(`Edited directly by ${input.actor} (requires fresh human approval).`, 300),
+          JSON.stringify(prevVer.missingInformation),
+          prevVer.confidence,
+          prevVer.providerMode,
+          editNote,
+          now,
+        );
+
+      const decisionId = `dec_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO draft_decisions (
+             decision_id, draft_id, version_number, version_content_hash,
+             decision, actor, reason, decided_at
+           ) VALUES (?, ?, ?, ?, 'revision_requested', ?, ?, ?)`,
+        )
+        .run(
+          decisionId,
+          input.draftId,
+          draft.currentVersion,
+          prevVer.contentHash,
+          input.actor,
+          editNote,
+          now,
+        );
+
+      const updated = this.db
+        .prepare(
+          `UPDATE drafts
+              SET status = 'pending_review',
+                  current_version = ?,
+                  approved_version = NULL,
+                  lock_version = lock_version + 1,
+                  has_blocking_warning = 0,
+                  updated_at = ?
+            WHERE draft_id = ?
+              AND lock_version = ?`,
+        )
+        .run(nextVersion, now, input.draftId, draft.lockVersion);
+
+      if (Number(updated.changes) !== 1) {
+        throw new DraftWorkflowError(
+          'CONCURRENT_MODIFICATION',
+          `Concurrent update prevented saving edited version v${nextVersion} for draft "${input.draftId}".`,
+        );
+      }
+
+      const bundle = this.getBundleInternal(input.draftId);
+      if (!bundle) {
+        throw new DraftWorkflowError('PERSISTENCE_ERROR', `Failed to load edited draft ${input.draftId}.`);
       }
       onInTransaction?.(bundle);
       return bundle;

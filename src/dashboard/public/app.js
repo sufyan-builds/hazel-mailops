@@ -15,6 +15,7 @@ import { buildHash, navigateTo, parseHash, state } from './js/state.js';
 import { cycleThemePreference, initTheme } from './js/theme.js';
 import { renderActivity } from './js/views/activity.js';
 import { isDraftsMounted, renderDrafts, selectDraftInPlace, stepDraftSelection } from './js/views/drafts.js';
+import { renderFollowUps } from './js/views/followups.js';
 import { isInboxMounted, renderInbox, selectInboxMessageInPlace, stepInboxSelection } from './js/views/inbox.js';
 import { renderIntelligence } from './js/views/intelligence.js';
 import { renderMyDay } from './js/views/my-day.js';
@@ -61,10 +62,16 @@ function updateShellMeta(overviewData) {
   if (!overviewData) return;
 
   const inboxPill = document.getElementById('nav-badge-inbox');
+  const followUpsPill = document.getElementById('nav-badge-followups');
   const pendingPill = document.getElementById('nav-badge-pending');
 
   if (inboxPill && overviewData.counts) {
     inboxPill.textContent = String(overviewData.counts.totalMockEmails ?? 0);
+  }
+  if (followUpsPill && overviewData.counts) {
+    const openFu = overviewData.counts.openFollowUps ?? 0;
+    followUpsPill.textContent = String(openFu);
+    followUpsPill.classList.toggle('hidden', openFu <= 0);
   }
   if (pendingPill && overviewData.counts) {
     const pending = overviewData.counts.pendingDraftReviews ?? 0;
@@ -164,6 +171,8 @@ async function renderRoute({ forceFullRender = false } = {}) {
     } else if (view === 'inbox') {
       state.mobileDetailOpen = Boolean(itemId);
       await renderInbox(main, viewContext, itemId);
+    } else if (view === 'followups') {
+      await renderFollowUps(main, viewContext);
     } else if (view === 'drafts') {
       state.mobileDetailOpen = Boolean(itemId);
       await renderDrafts(main, viewContext, itemId);

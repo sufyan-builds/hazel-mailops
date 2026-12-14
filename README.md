@@ -35,7 +35,7 @@
 
 Hazel MailOps is a local TypeScript application that helps an individual inspect an inbox, identify which emails actually need attention or a reply, understand missing context, and prepare reply drafts locally under explicit human review.
 
-It runs **100% locally** on `127.0.0.1` using Node.js, HazelJS (`@hazeljs/agent`, `@hazeljs/autonomous`), built-in SQLite (`node:sqlite`), and a zero-dependency browser UI. Out of the box, it starts in **offline Practice Mode** using fictional sample emails and a deterministic mock AI provider—no API keys or Google account are required to try it.
+It runs **100% locally** on `127.0.0.1` using Node.js, HazelJS Agent OS (`@hazeljs/agent`, `@hazeljs/agent-gatekeeper`, `@hazeljs/rag`, `@hazeljs/eval`, `@hazeljs/autonomous`), built-in SQLite (`node:sqlite`), and a zero-dependency browser UI. Out of the box, it starts in **offline Practice Mode** using fictional sample emails and a deterministic mock AI provider—no API keys or Google account are required to try it. When live Gemini analysis is enabled, bounded email text is sent to Google's Generative Language API server-side (not fully offline).
 
 ---
 
@@ -52,8 +52,10 @@ Hazel MailOps explores a safer local pattern:
 
 ## 3. Implemented Capabilities
 
-- **Localhost Operations Dashboard (`127.0.0.1` only):** Seven views (**Today**, **Inbox**, **Review Replies**, **Insights**, **History**, **Security**, **Settings**) with light/dark/system themes, keyboard shortcuts, and responsive desktop/mobile layouts.
-- **Offline Practice Mode (Default):** Deterministic mock Gmail provider and mock AI provider for zero-cost, reproducible local demos and testing.
+- **Localhost Operations Dashboard (`127.0.0.1` only):** Eight views (**Today**, **Inbox**, **Follow-Ups**, **Review Replies**, **Insights**, **History**, **Security**, **Settings**) with light/dark/system themes, keyboard shortcuts, and responsive desktop/mobile layouts.
+- **Offline Practice Mode (Default):** Deterministic mock Gmail provider and mock AI provider with 10 realistic synthetic scenarios (multi-question sales inquiry, urgent complaint, scheduling request, 2-message work thread with deadline, overdue invoice, marketing, automated CI alert, personal note, and prompt-injection attack) for zero-cost, reproducible demos and testing.
+- **Grounded Follow-Up Intelligence & Signal Extraction:** Deterministically extracts literal questions asked, timing/deadline phrases, commitments, and multi-message thread summaries without fabricating dates or facts, paired with a durable local SQLite **Follow-Ups** tracker (`Open` / `Done` / `Dismissed`) governed by Gatekeeper.
+- **Local Related-Context Retrieval (`@hazeljs/rag` BM25):** Retrieves cited same-thread and relevant prior local emails using `@hazeljs/rag`'s zero-API-key `BM25` scorer over account-isolated SQLite snapshots while quarantining any historical email containing prompt-injection signals.
 - **Live Read-Only Gmail Integration (`MAILOPS_GMAIL_PROVIDER=gmail`):**
   - Google OAuth 2.0 Authorization Code + PKCE (S256), single-use expiring state, strict loopback redirect URI validation, and post-exchange scope verification (`gmail.readonly` only).
   - Encrypted local token storage using **AES-256-GCM + Windows DPAPI** (or an explicit 256-bit `MAILOPS_TOKEN_ENCRYPTION_KEY` on non-Windows hosts)—never plaintext refresh tokens.
@@ -62,12 +64,15 @@ Hazel MailOps explores a safer local pattern:
 - **Live Server-Side Gemini Integration (`MAILOPS_AI_PROVIDER=gemini`):**
   - Provider-independent `EmailIntelligenceProvider` backed by Google's Gemini REST API (default model `gemini-3.5-flash-lite`) with structured JSON output and independent Zod v4 `.strict()` validation.
   - Bounded timeouts, concurrency limits, transient-only retries, session token-usage visibility, and content-hash caching.
-- **Human-Approved Local Drafting & Versioning:**
-  - Local draft generation, explicit revision requests creating immutable new versions (`v1 → v2 → ...`), SHA-256 `(versionNumber, contentHash)` + optimistic-lock approval binding, SQLite immutability triggers, and read-only approval history.
+- **Editable Human-Approved Local Drafting & Versioning:**
+  - Local draft generation, **direct human subject/body editing** (`POST /api/drafts/:id/edit`), AI-assisted revision requests creating immutable new versions (`v1 → v2 → ...`), SHA-256 `(versionNumber, contentHash)` + optimistic-lock approval binding, SQLite immutability triggers, one-click **Copy Reply Text** for manual pasting into Gmail, and read-only approval history.
+- **Native HazelJS Gatekeeper Governance (`@hazeljs/agent-gatekeeper`):**
+  - Enforces default-deny policies (`mode: 'enforce'`, `defaultDecision: 'deny'`, critical SQLite `AuditSink`) across all state-changing dashboard operations (analysis, draft generation, direct editing, revision, approval, rejection, follow-up updates) and the `EmailOperationsPipeline` `AgentRuntime` (`ToolAuthorizationGate` with fingerprint-bound, single-use HITL approvals).
+  - Passive `GET` endpoints use side-effect-free `gatekeeper.simulate()` previews only.
 - **Durable Local Persistence, Idempotency & Audit Trail:**
-  - Single SQLite database (`node:sqlite`, zero native DB dependencies) storing account-isolated mailbox snapshots, cached AI analyses, execution records, draft versions/decisions, and a redacted append-only audit log.
-- **HazelJS Agent OS & Autonomous Runtime Integration:**
-  - Primary `@Agent` / `@Tool` / `AgentRuntime` pipeline paired with a deterministic policy gate and single-use execution ledger, plus a preserved `@Autonomous` / `@Observe` / `@Capability` (`simulation: true`) AAR demo.
+  - Single SQLite database (`node:sqlite`, zero native DB dependencies) storing account-isolated mailbox snapshots, cached AI analyses, follow-up statuses, execution records, draft versions/decisions, and a redacted append-only audit log.
+- **HazelJS Agent OS, Golden Eval Suite & Autonomous Runtime:**
+  - Primary `@Agent` / `@Tool` / `AgentRuntime` pipeline governed by Gatekeeper and single-use `ActionExecutor` ledger, a deterministic `@hazeljs/eval` Golden Evaluation Suite (`src/eval/mailops-eval.ts`) covering 11 scenarios + RAG retrieval metrics, and a separate `@Autonomous` / `@Observe` / `@Capability` (`simulation: true`) AAR demo.
 
 ---
 
@@ -78,11 +83,14 @@ Hazel MailOps explores a safer local pattern:
 ### Today — Daily Priorities & Pending Reviews
 ![Hazel Today workspace in offline Practice Mode](docs/screenshots/today-overview.png)
 
-### Inbox — Conversation Thread & Advisory AI Summary
-![Hazel Inbox reading pane showing a fictional thread and AI summary](docs/screenshots/inbox-detail.png)
+### Inbox — Conversation Thread, Extracted Signals, Gatekeeper Preview & HazelJS RAG Context
+![Hazel Inbox reading pane showing thread, extracted questions/deadlines, Gatekeeper status, and RAG context](docs/screenshots/inbox-detail.png)
 
-### Review Replies — Side-by-Side Local Draft Approval
-![Hazel Review Replies workspace comparing original email and suggested local draft](docs/screenshots/draft-review.png)
+### Follow-Ups — Grounded Questions, Deadlines & Local Tracking
+![Hazel Follow-Ups workspace tracking unanswered questions, deadlines, and customer requests locally](docs/screenshots/followups-view.png)
+
+### Review Replies — Editable Local Drafts & Human Approval
+![Hazel Review Replies workspace showing edited Version 2 draft, verification checklist, and approval controls](docs/screenshots/draft-review.png)
 
 ### Insights — Plain-Language Classifications & Safety Warnings
 ![Hazel Insights cards highlighting blocked prompt injection and urgent complaint](docs/screenshots/insights-view.png)
@@ -98,20 +106,28 @@ Hazel MailOps explores a safer local pattern:
 flowchart TD
     G["Gmail API v1 (Read-Only)<br/>or Offline Mock Provider"] --> N["Strict Zod Validator & MIME Normalizer<br/>(base64url, QP, RFC 2047, HTML->text)"]
     N --> S["SQLite Snapshot Store (node:sqlite)<br/>Account-isolated snapshots & cached analyses"]
+    S --> R["@hazeljs/rag BM25 Context Retriever +<br/>Grounded Signal & Follow-Up Extractor"]
     S --> I["Pre-AI Injection Scanner +<br/>EmailIntelligenceService (Gemini or Mock)"]
     I --> Z["Zod v4 .strict() Validation<br/>Advisory category, priority, intent, summary"]
-    Z --> P["Deterministic Policy Gate &<br/>HazelJS AgentRuntime / ActionExecutor"]
-    Z --> D["EmailDraftingService<br/>Immutable local versions + SHA-256 approval binding"]
-    S --> UI["Localhost Dashboard (127.0.0.1)<br/>node:http + Vanilla ES Modules (strict CSP)"]
+    Z --> P["Deterministic Policy Gate +<br/>@hazeljs/agent-gatekeeper (Default-Deny)<br/>& HazelJS AgentRuntime / ActionExecutor"]
+    Z --> D["EmailDraftingService<br/>Editable immutable versions + SHA-256 approval binding"]
+    R --> UI["Localhost Dashboard (127.0.0.1)<br/>node:http + Vanilla ES Modules (strict CSP)"]
+    P --> UI
     D --> UI
 ```
 
 - **Runtime:** Node.js `^22.13.0 || ^24.0.0 || >=26.0.0` (uses built-in `node:sqlite`, `node:http`, `node:crypto`, and native `fetch`)
 - **Language:** TypeScript (strict mode)
-- **Framework:** HazelJS (`@hazeljs/agent`, `@hazeljs/agent-gatekeeper`, `@hazeljs/autonomous`, `@hazeljs/core`, `@hazeljs/eval`, `@hazeljs/rag`)
+- **Framework (Active Usage):**
+  - `@hazeljs/agent` (`2.0.16`) — `@Agent`, `@Tool`, `AgentRuntime`, `ToolAuthorizationGate`
+  - `@hazeljs/agent-gatekeeper` (`2.0.16`) — default-deny `AgentGatekeeper`, `fromFunction`, `fromHazelTool`, `simulate()`, critical SQLite `AuditSink`, fingerprint-bound HITL approvals
+  - `@hazeljs/rag` (`2.0.16`) — local zero-API-key `BM25` related-context retrieval with prompt-injection quarantine
+  - `@hazeljs/eval` (`2.0.16`) — deterministic golden dataset & RAG retrieval evaluation (`runGoldenDataset`, `evaluateRetrieval`)
+  - `@hazeljs/autonomous` (`2.0.16`) — separate `@Autonomous` / `@Observe` / `@Capability` (`simulation: true`) AAR demo
+  - `@hazeljs/core` (`2.0.16`) — required peer dependency
 - **Validation:** Zod v4 (`.strict()` schemas on provider responses, API payloads, and runtime config)
 - **Frontend:** Native HTML, semantic CSS design tokens, and zero-dependency Vanilla JavaScript ES modules (zero `innerHTML`, strict Content-Security-Policy)
-- **Testing:** Vitest 5 (`290` automated tests across `15` test files)
+- **Testing:** Vitest 5 (`304` automated tests across `17` test files, including Gatekeeper integration and `@hazeljs/eval` golden evaluation)
 
 ---
 
@@ -149,10 +165,10 @@ To balance usability with cost control:
 
 ## 9. Local Draft Generation, Revision, Approval & Audit History
 
-1. **Draft Generation (`POST /api/drafts/generate`):** Generates a reply candidate using the source email, available thread context, and validated analysis. Validates recipient address, subject safety (CRLF rejection), body length, and prompt-injection safety before saving version `v1` in `pending_review`.
-2. **Human Revision (`POST /api/drafts/:id/revise`):** Records your revision instructions and creates an immutable new version (`v2`, `v3`, ...) while marking earlier versions `superseded`. Every new version requires fresh approval.
-3. **Explicit Local Approval (`POST /api/drafts/:id/approve`):** Requires a non-reserved human reviewer name, explicit confirmation checkbox, matching `versionNumber`, matching SHA-256 `contentHash`, and optimistic `lockVersion`. Stale or modified drafts are rejected (`409`).
-4. **Immutable Local State & Audit Trail:** Approved drafts are protected by SQLite triggers and remain strictly `local_only`. Every decision and OAuth/sync/safety event is recorded in `audit_events` with secrets and raw bodies redacted.
+1. **Draft Generation (`POST /api/drafts/generate`):** Governed by HazelJS Gatekeeper (`generate_local_draft`). Generates a reply candidate using the source email, thread context, and validated analysis, validates recipient/subject/body/injection safety, and saves `v1` in `pending_review`.
+2. **Direct Human Editing (`POST /api/drafts/:id/edit`) & AI Revision (`POST /api/drafts/:id/revise`):** Governed by Gatekeeper (`edit_local_draft`, `revise_local_draft`). Both direct human edits and AI-assisted revisions create immutable new versions (`v2`, `v3`, ...) while preserving earlier versions (never mutating approved rows). Every new version requires fresh human approval.
+3. **Explicit Local Approval (`POST /api/drafts/:id/approve`):** Governed by Gatekeeper (`approve_local_draft`) and `EmailDraftingService`. Requires a non-reserved human reviewer name, explicit confirmation checkbox, matching `versionNumber`, matching SHA-256 `contentHash`, and optimistic `lockVersion`. Stale or modified drafts are rejected (`409`).
+4. **Immutable Local State, Copy-to-Gmail & Audit Trail:** Approved drafts are protected by SQLite triggers, remain strictly `local_only` (with one-click **Copy Reply Text** for manual pasting into Gmail), and every Gatekeeper/human decision is recorded in `audit_events` with secrets and raw bodies redacted.
 
 ---
 
@@ -173,7 +189,10 @@ To balance usability with cost control:
 ## 11. Current Limitations & Known Gaps
 
 - **Experimental single-user localhost MVP:** Built for local single-user operation on `127.0.0.1` only. Not designed for public hosting, multi-user authentication, or SaaS deployment.
-- **No email sending or Gmail draft write-back:** Approved replies are saved locally in SQLite only; you must copy/send replies manually in Gmail if you wish to send them.
+- **No email sending or Gmail draft write-back:** Approved replies are saved locally in SQLite only; use **Copy Reply Text** to paste and send manually in Gmail if you wish to send them.
+- **SQLite persistence ≠ HazelJS Durable Execution:** Local SQLite provides durable snapshots, idempotency, follow-up state, immutable draft history, and audit logging, while `AgentRuntime` HITL pause/resume currently runs in-process rather than via a HazelJS SQL `DurableRunStore`.
+- **External Gemini API processing:** Enabling live `MAILOPS_AI_PROVIDER=gemini` sends bounded email content (up to 4,000 chars) to Google's Generative Language API—only offline Practice Mode (`MAILOPS_AI_PROVIDER=mock`, `MAILOPS_GMAIL_PROVIDER=mock`) is 100% offline.
+- **Separate Autonomous AAR demo:** `src/autonomous/` demonstrates `@hazeljs/autonomous` (`simulation: true`, in-memory store) separately from the primary dashboard & `EmailOperationsPipeline` workflow.
 - **Bounded Inbox coverage:** Syncs recent `INBOX`-labeled emails in bounded batches (default 50 on initial sync, plus on-demand **Load Older Emails**). It does not download or index an entire multi-thousand-message mailbox automatically.
 - **Heuristic prompt-injection defense:** The regex/pattern scanner reduces obvious prompt-injection risks, but heuristic scanning is defense-in-depth—not an unbreakable barrier. Always read the original email before acting.
 - **Local SQLite audit log:** Append-only through the application interface, not a cryptographically tamper-proof compliance ledger (anyone with local OS access can edit or delete `.data/mailops.sqlite`).
@@ -304,7 +323,7 @@ Automated tests are isolated from your local `.env` via [`vitest.config.mts`](vi
 
 ```bash
 npm run typecheck   # TypeScript strict type-checking (tsc --noEmit)
-npm test            # Full Vitest suite (290 tests across 15 test files)
+npm test            # Full Vitest suite (304 tests across 17 test files, incl. Gatekeeper & @hazeljs/eval)
 npm run build       # Production TypeScript build to dist/
 npm audit           # Dependency vulnerability check
 ```
@@ -332,17 +351,19 @@ hazel-mailops/
 │   ├── approval/              # Human approval contracts and CLI providers
 │   ├── autonomous/            # HazelJS @Autonomous / @Observe / @Capability (simulation: true) demo
 │   ├── config/                # Local .env loader and centralized RuntimeSafetyConfig guards
+│   ├── context/               # Grounded signal/follow-up extractor and @hazeljs/rag BM25 retriever
 │   ├── dashboard/             # Localhost-only HTTP server, DashboardService, CLI, and public/ ES modules
-│   ├── drafts/                # Draft lifecycle state machine, validation, SQLite store, external ledger
+│   ├── drafts/                # Draft lifecycle state machine, direct editing, validation, SQLite store
 │   ├── email/                 # Synthetic CLI sample emails
+│   ├── eval/                  # @hazeljs/eval deterministic Golden Evaluation Suite & RAG metrics
 │   ├── execution/             # Single-use authorization ledger and simulated ActionExecutor
 │   ├── gmail/                 # Read-only Gmail provider, OAuth PKCE flow, DPAPI token store, MIME normalizer
-│   ├── persistence/           # Built-in node:sqlite store, account-isolated snapshots, secret redaction
-│   ├── pipeline/              # Core EmailOperationsPipeline orchestrator
-│   ├── policy/                # Deterministic policy gate and heuristic prompt-injection scanner
+│   ├── persistence/           # Built-in node:sqlite store, snapshots, follow-ups, secret redaction
+│   ├── pipeline/              # Core EmailOperationsPipeline orchestrator with Gatekeeper HITL adapter
+│   ├── policy/                # Deterministic policy gate, @hazeljs/agent-gatekeeper, injection scanner
 │   ├── triage/                # Deterministic rule-based triage & entity extractor
 │   └── ui/                    # Sanitized terminal report formatters
-├── tests/                     # 15 Vitest suites (290 deterministic unit, security, and E2E tests)
+├── tests/                     # 17 Vitest suites (304 deterministic unit, security, Gatekeeper & eval tests)
 ├── .env.example               # Safe placeholder environment configuration
 ├── SECURITY.md                # Security architecture, privacy boundaries & reporting policy
 ├── vitest.config.mts          # Offline test isolation config

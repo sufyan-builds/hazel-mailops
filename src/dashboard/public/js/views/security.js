@@ -12,6 +12,8 @@ const SAFETY_BLOCK_EVENTS = new Set([
   'processing_blocked',
   'ai_analysis_rejected',
   'draft_approval_blocked',
+  'gatekeeper_denied',
+  'gatekeeper_tool_failed',
   'gmail_provider_error',
   'ai_analysis_failed',
   'draft_generation_failed',
@@ -98,6 +100,13 @@ export async function renderSecurity(container, ctx) {
               ? 'Using offline sample emails only.'
               : 'Read-only access with human approval required.',
           }),
+        ),
+        el(
+          'div',
+          { className: 'protection-item' },
+          el('span', { className: 'protection-item-label', text: 'HazelJS Gatekeeper' }),
+          el('div', {}, badge('Default-deny enforce', 'positive')),
+          el('span', { className: 'protection-item-note', text: 'Authorizes every action and fails closed if audit fails.' }),
         ),
         el(
           'div',

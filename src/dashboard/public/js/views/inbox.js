@@ -62,7 +62,7 @@ function matchesQuickFilter(item, quick) {
   if (quick === 'reply') {
     return (
       item.securityWarnings.length === 0 &&
-      (item.ai.suggestedNextAction === 'reply_needed' || item.ai.suggestedNextAction === 'follow_up_later')
+      (item.hasFollowUp || item.ai.suggestedNextAction === 'reply_needed' || item.ai.suggestedNextAction === 'follow_up_later')
     );
   }
   if (quick === 'security') {
@@ -397,8 +397,172 @@ async function loadMessageDetail(messageId, detailPane) {
         el('div', { className: 'checklist-callout' }, el('strong', { text: 'Details to check before replying' }), ul),
       );
     }
+
+    const signals = data.extractedSignals;
+    if (signals && !isSecurity) {
+      if (signals.threadSummary) {
+        summaryBox.appendChild(
+          el('div', { className: 'priority-row-meta', text: `Thread overview: ${signals.threadSummary}` }),
+        );
+      }
+
+      if ((signals.deadlines || []).length > 0 || (signals.commitments || []).length > 0) {
+        const signalPills = el('div', { className: 'row-wrap' });
+        for (const dl of signals.deadlines || []) {
+          signalPills.appendChild(badge(`Timing: ${dl}`, 'attention'));
+        }
+        for (const cm of (signals.commitments || []).slice(0, 3)) {
+          signalPills.appendChild(badge(cm, 'info'));
+        }
+        summaryBox.appendChild(signalPills);
+      }
+
+      if ((signals.questionsAsked || []).length > 0) {
+        const qUl = el('ul', {});
+        for (const q of signals.questionsAsked) qUl.appendChild(el('li', { text: q }));
+        summaryBox.appendChild(
+          el(
+            'div',
+            { className: 'checklist-callout' },
+            el('strong', {
+              text:
+                signals.questionsAsked.length === 1
+                  ? 'Question asked in this email'
+                  : `${signals.questionsAsked.length} questions asked in this email`,
+            }),
+            qUl,
+          ),
+        );
+      }
+
+      // Grounded Follow-Up status bar (persisted locally via Gatekeeper)
+      const fuState = data.followUpState;
+      const effFuStatus = fuState?.status ?? (signals.needsFollowUp ? 'open' : null);
+      if (effFuStatus) {
+        const fuRow = el('div', { className: 'row-between' });
+        fuRow.appendChild(
+          el(
+            'div',
+            { className: 'row-wrap' },
+            badge(
+              effFuStatus === 'completed'
+                ? 'Follow-up done'
+                : effFuStatus === 'dismissed'
+                  ? 'Follow-up dismissed'
+                  : 'Follow-up open',
+              effFuStatus === 'completed' ? 'positive' : effFuStatus === 'open' ? 'attention' : 'neutral',
+            ),
+            el('span', {
+              className: 'priority-row-meta',
+              text: signals.followUpReason || 'Tracked locally in Follow-Ups.',
+            }),
+          ),
+        );
+        const toggleStatus = effFuStatus === 'open' ? 'completed' : 'open';
+        fuRow.appendChild(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-ghost btn-xs',
+            text: effFuStatus === 'open' ? 'Mark Follow-Up Done' : 'Reopen Follow-Up',
+            on: {
+              click: async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                try {
+                  await apiPost(`/api/followups/${encodeURIComponent(msg.id)}/status`, {
+                    status: toggleStatus,
+                    ...(state.reviewerName ? { actor: state.reviewerName } : {}),
+                  });
+                  showFeedback(
+                    'success',
+                    toggleStatus === 'completed' ? 'Follow-up marked done locally.' : 'Follow-up reopened.',
+                  );
+                  await loadMessageDetail(msg.id, detailPane);
+                  if (activeInboxCtx?.refreshCurrentView) {
+                    /* update sidebar badges asynchronously */
+                    apiGet('/api/overview').then((ov) => activeInboxCtx.updateShellMeta?.(ov)).catch(() => {});
+                  }
+                } catch (err) {
+                  showFeedback('error', err.message);
+                  btn.disabled = false;
+                }
+              },
+            },
+          }),
+        );
+        summaryBox.appendChild(fuRow);
+      }
+    }
+
+    // Transparent governance boundary line (HazelJS Gatekeeper preview)
+    if (data.gatekeeperPreview) {
+      const gk = data.gatekeeperPreview;
+      const gkTone = gk.outcome === 'deny' ? 'danger' : gk.outcome === 'require_approval' ? 'attention' : 'positive';
+      const gkLabel =
+        gk.outcome === 'deny'
+          ? 'Gatekeeper: Blocked'
+          : gk.outcome === 'require_approval'
+            ? 'Gatekeeper: Approval required'
+            : 'Gatekeeper: Local draft permitted (your approval required)';
+      summaryBox.appendChild(
+        el(
+          'div',
+          { className: 'row-wrap' },
+          badge(gkLabel, gkTone, 'shield'),
+          el('span', {
+            className: 'priority-row-meta',
+            text: 'Gmail is read-only — emails are never sent automatically.',
+          }),
+        ),
+      );
+    }
   }
   card.appendChild(summaryBox);
+
+  // Related Local History (powered by @hazeljs/rag BM25 over safe non-injected local messages)
+  const related = data.relatedContext || [];
+  if (related.length > 0 && !isSecurity) {
+    const relCard = el('section', { className: 'card card-compact stack-sm', attrs: { 'aria-label': 'Related local history' } });
+    relCard.appendChild(
+      el(
+        'div',
+        { className: 'row-between' },
+        el('strong', { text: `Related local context (${related.length})` }),
+        el('span', { className: 'priority-row-meta', text: 'Retrieved locally via HazelJS RAG • Reference only' }),
+      ),
+    );
+    for (const rel of related) {
+      const relSender = parseSender(rel.from);
+      relCard.appendChild(
+        el(
+          'div',
+          { className: 'thread-card stack-sm' },
+          el(
+            'div',
+            { className: 'row-between' },
+            el(
+              'div',
+              { className: 'row-wrap' },
+              el('strong', { text: rel.subject }),
+              badge(rel.matchType === 'same_thread' ? 'Same thread' : 'Related history', 'info'),
+            ),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-ghost btn-xs',
+              text: 'Open →',
+              on: { click: () => navigateTo('inbox', { messageId: rel.messageId }) },
+            }),
+          ),
+          el('div', {
+            className: 'priority-row-meta',
+            text: `${relSender.name} • ${formatShortDate(rel.receivedAt)}`,
+          }),
+          el('div', { className: 'priority-row-excerpt', text: rel.snippet }),
+        ),
+      );
+    }
+    card.appendChild(relCard);
+  }
 
   // Conversation Thread (chronological — verified email content)
   const threadMsgs = data.threadMessages && data.threadMessages.length > 0 ? data.threadMessages : [msg];
@@ -484,6 +648,13 @@ async function loadMessageDetail(messageId, detailPane) {
         el('dd', { text: `${msg.bodyFormat}${msg.bodyTruncated ? ' (shortened to safe limit)' : ''}` }),
         el('dt', { text: 'Safety check' }),
         el('dd', {}, badge(policyInfo.label, policyInfo.tone), ' ', el('span', { className: 'mono', text: `(${data.policyPreview?.verdict || 'unknown'})` })),
+        el('dt', { text: 'Gatekeeper preview' }),
+        el('dd', {
+          className: 'mono',
+          text: data.gatekeeperPreview
+            ? `${data.gatekeeperPreview.toolName} -> ${data.gatekeeperPreview.outcome} [${(data.gatekeeperPreview.policyIds || []).join(', ') || 'default'}]`
+            : '—',
+        }),
         el('dt', { text: 'Safety note' }),
         el('dd', { text: data.policyPreview?.reason || '—' }),
         el('dt', { text: 'Local record' }),
@@ -822,6 +993,12 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
       pillLine.appendChild(badge('Safety warning', 'danger', 'shield'));
     } else if (item.ai.priority === 'critical' || item.ai.priority === 'high') {
       pillLine.appendChild(badge(prio.label, prio.tone));
+    }
+    if (!isSecurity && item.hasFollowUp) {
+      pillLine.appendChild(badge('Follow-up', 'info'));
+    }
+    if (!isSecurity && (item.deadlines || []).length > 0) {
+      pillLine.appendChild(badge(item.deadlines[0], 'attention'));
     }
     if (item.draft) {
       const ds = formatDraftStatus(item.draft.status);

@@ -69,9 +69,9 @@ export const MOCK_GMAIL_MESSAGES: readonly RawGmailMessage[] = [
         { name: 'In-Reply-To', value: '<work-01@company.example>' },
       ],
       body: {
-        size: 104,
+        size: 162,
         encoding: 'utf8',
-        data: 'Quick follow-up on the Q4 roadmap report — can you share the final deliverable notes before Friday?',
+        data: 'Quick follow-up on the Q4 roadmap report — can you share the final deliverable notes before Friday at 5:00 PM? Also, can you confirm whether security review sign-off is included?',
       },
     },
   },
@@ -277,9 +277,13 @@ export const MOCK_GMAIL_MESSAGES: readonly RawGmailMessage[] = [
         { name: 'Date', value: 'Wed, 09 Dec 2026 18:00:00 +0000' },
       ],
       body: {
-        size: 112,
+        size: 238,
         encoding: 'utf8',
-        data: 'Hi team, how much does the enterprise plan cost per month and does it include phone support for a team of 15?',
+        data:
+          'Hi team, we are evaluating your workspace for a 15-person team and have three questions:\n' +
+          '1) How much does the enterprise plan cost per month?\n' +
+          '2) Does it include dedicated phone support?\n' +
+          '3) What is your typical onboarding timeline if we start next Monday?',
       },
     },
   },
