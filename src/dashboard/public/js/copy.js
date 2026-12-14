@@ -9,35 +9,35 @@
 export const VIEW_META = {
   'my-day': {
     title: 'Today',
-    subtitle: 'See what needs your attention and what to do next.',
+    subtitle: 'What needs your attention, pending replies, and upcoming follow-ups.',
   },
   inbox: {
     title: 'Inbox',
-    subtitle: 'Read your emails, ask Hazel to summarize what matters, and draft replies safely.',
+    subtitle: 'Read emails, review key takeaways, and prepare replies safely.',
   },
   followups: {
-    title: 'Follow-Ups',
-    subtitle: 'Track unanswered questions, deadlines, and customer requests locally.',
+    title: 'Follow-ups',
+    subtitle: 'Keep track of unanswered questions, deadlines, and open requests.',
   },
   drafts: {
-    title: 'Review Replies',
-    subtitle: 'Edit, revise, approve, or reject suggested replies — saved locally, never sent automatically.',
+    title: 'Suggested Replies',
+    subtitle: 'Read, edit, and approve replies locally — nothing is ever sent automatically.',
   },
   intelligence: {
     title: 'Insights',
-    subtitle: 'See how Hazel sorted analyzed emails, why some matter most, and what details are missing.',
+    subtitle: 'How your emails are prioritized and which details need checking before replying.',
   },
   activity: {
-    title: 'History',
-    subtitle: 'A permanent, read-only record of replies you approved, rejected, or asked to change.',
+    title: 'Activity',
+    subtitle: 'A read-only record of replies you approved, edited, or rejected.',
   },
   security: {
     title: 'Security',
-    subtitle: 'How Hazel protects your inbox and a private log of safety checks.',
+    subtitle: 'Active protections and a private log of safety checks.',
   },
   settings: {
     title: 'Settings',
-    subtitle: 'Choose your theme, save your name, and check connection status.',
+    subtitle: 'Manage Gmail connection, appearance, and your reviewer name.',
   },
 };
 
@@ -127,38 +127,75 @@ const AUDIT_EVENT_LABELS = {
   draft_validation_failed: { title: 'Held reply back for safety check', tone: 'attention' },
   draft_generation_failed: { title: 'Could not prepare reply', tone: 'danger' },
   draft_duplicate_skipped: { title: 'Kept existing suggested reply', tone: 'neutral' },
-  draft_pending_review: { title: 'Reply ready for your review', tone: 'attention' },
-  draft_approved: { title: 'Reply approved and saved locally (not sent)', tone: 'positive' },
-  draft_rejected: { title: 'Reply rejected', tone: 'danger' },
+  draft_pending_review: { title: 'Suggested reply ready for review', tone: 'attention' },
+  draft_approved: { title: 'Reply approved and saved locally', tone: 'positive' },
+  draft_rejected: { title: 'Suggested reply rejected', tone: 'danger' },
   draft_revision_requested: { title: 'Changes requested for reply', tone: 'info' },
-  draft_edited: { title: 'Edited reply manually', tone: 'info' },
-  draft_version_created: { title: 'Created updated reply version', tone: 'info' },
-  draft_approval_blocked: { title: 'Blocked unsafe reply or approval', tone: 'danger' },
-  draft_recovered: { title: 'Recovered unfinished reply on startup', tone: 'attention' },
-  followup_status_updated: { title: 'Updated local follow-up status', tone: 'info' },
-  draft_external_claim_started: { title: 'Preparing approved reply for Gmail', tone: 'info' },
-  draft_external_claim_blocked: { title: 'Blocked unapproved Gmail draft save', tone: 'danger' },
-  draft_external_sync_succeeded: { title: 'Saved Gmail draft (not sent)', tone: 'positive' },
+  draft_edited: { title: 'Suggested reply edited', tone: 'info' },
+  draft_version_created: { title: 'Saved updated reply version', tone: 'info' },
+  draft_approval_blocked: { title: 'Blocked reply for security reasons', tone: 'danger' },
+  draft_recovered: { title: 'Recovered unfinished reply', tone: 'attention' },
+  followup_status_updated: { title: 'Follow-up updated', tone: 'info' },
+  draft_external_claim_started: { title: 'Preparing approved reply', tone: 'info' },
+  draft_external_claim_blocked: { title: 'Blocked unapproved external change', tone: 'danger' },
+  draft_external_sync_succeeded: { title: 'Saved draft to Gmail (not sent)', tone: 'positive' },
   draft_external_sync_failed: { title: 'Could not save draft to Gmail', tone: 'danger' },
   draft_external_sync_uncertain: { title: 'Gmail draft status unconfirmed', tone: 'attention' },
-  draft_external_claim_recovered: { title: 'Recovered interrupted Gmail draft save', tone: 'attention' },
+  draft_external_claim_recovered: { title: 'Recovered interrupted draft save', tone: 'attention' },
   policy_decision_produced: { title: 'Checked safety rules', tone: 'neutral' },
-  processing_blocked: { title: 'Blocked suspicious email automatically', tone: 'danger' },
-  gatekeeper_allowed: { title: 'HazelJS Gatekeeper allowed action', tone: 'positive' },
-  gatekeeper_denied: { title: 'HazelJS Gatekeeper blocked action', tone: 'danger' },
-  gatekeeper_approval_required: { title: 'HazelJS Gatekeeper paused for approval', tone: 'attention' },
-  gatekeeper_approval_resolved: { title: 'HazelJS Gatekeeper verified approval token', tone: 'positive' },
-  gatekeeper_tool_executed: { title: 'Completed governed local action', tone: 'positive' },
-  gatekeeper_tool_failed: { title: 'Governed action stopped safely', tone: 'danger' },
+  processing_blocked: { title: 'Blocked suspicious content', tone: 'danger' },
+  gatekeeper_allowed: { title: 'Safety check passed', tone: 'positive' },
+  gatekeeper_denied: { title: 'Blocked for security reasons', tone: 'danger' },
+  gatekeeper_approval_required: { title: 'Paused for your approval', tone: 'attention' },
+  gatekeeper_approval_resolved: { title: 'Approval confirmed', tone: 'positive' },
+  gatekeeper_tool_executed: { title: 'Completed local action', tone: 'positive' },
+  gatekeeper_tool_failed: { title: 'Operation could not be completed', tone: 'danger' },
   approval_required: { title: 'Paused for your approval', tone: 'attention' },
-  approval_approved: { title: 'Approved by you', tone: 'positive' },
-  approval_rejected: { title: 'Stopped — no action taken', tone: 'neutral' },
-  approval_failed: { title: 'Approval stopped safely', tone: 'danger' },
-  execution_attempted: { title: 'Checked practice-mode action', tone: 'neutral' },
-  execution_completed: { title: 'Recorded practice-mode result', tone: 'positive' },
-  execution_failed: { title: 'Action stopped safely', tone: 'danger' },
-  recovery_performed: { title: 'Recovered unfinished check on startup', tone: 'attention' },
+  approval_approved: { title: 'Action approved', tone: 'positive' },
+  approval_rejected: { title: 'Action declined', tone: 'neutral' },
+  approval_failed: { title: 'Approval could not be completed', tone: 'danger' },
+  execution_attempted: { title: 'Checked local action', tone: 'neutral' },
+  execution_completed: { title: 'Recorded local result', tone: 'positive' },
+  execution_failed: { title: 'Operation could not be completed', tone: 'danger' },
+  recovery_performed: { title: 'Recovered unfinished check', tone: 'attention' },
 };
+
+const ROUTINE_PLUMBING_EVENTS = new Set([
+  'gatekeeper_allowed',
+  'gatekeeper_tool_executed',
+  'gmail_page_fetched',
+  'gmail_message_normalized',
+  'gmail_message_skipped',
+  'processing_started',
+  'ai_analysis_started',
+  'draft_generation_started',
+  'policy_decision_produced',
+  'duplicate_detected',
+]);
+
+export function isRoutinePlumbingEvent(eventType) {
+  return ROUTINE_PLUMBING_EVENTS.has(eventType);
+}
+
+export function formatManualEditNote(instruction) {
+  const raw = String(instruction || '').trim();
+  if (!raw) return '';
+  const stripped = raw.replace(/^Manual edit by [^:]+:\s*/i, '').trim();
+  if (!stripped || /^Manual edit by /i.test(raw) && stripped === raw) {
+    return raw;
+  }
+  return stripped;
+}
+
+export function formatDraftExplanationForUser(explanation) {
+  const raw = String(explanation || '').trim();
+  if (!raw) return '';
+  const manualMatch = /^Edited directly by (.+?)\s*\(requires fresh human approval\)\.?$/i.exec(raw);
+  if (manualMatch) {
+    return `Edited directly by ${manualMatch[1]} — review and approve this version when ready.`;
+  }
+  return raw;
+}
 
 const RESERVED_ACTORS_RE = /^(ai|llm|model|assistant|bot|agent|system|email|auto|automatic|mock|unknown)$/i;
 
@@ -291,7 +328,7 @@ export function formatGmailAuthState(oauthStatus, gmailMode) {
   return {
     label: 'Setup needed',
     tone: 'attention',
-    detail: oauthStatus?.message || 'Add your Google OAuth credentials.json file in the project folder to connect Gmail.',
+    detail: 'Finish local Gmail setup before connecting your account. See Settings → Technical details for instructions.',
   };
 }
 

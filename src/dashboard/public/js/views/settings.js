@@ -247,7 +247,7 @@ export async function renderSettings(container, ctx, queryParams = null) {
       className: 'card-sub',
       text: isLiveGmail
         ? 'Read-only access: Hazel can read emails you sync and prepare local reply drafts, and can never send, edit, or delete emails in Gmail.'
-        : 'Currently using built-in sample emails. Credentials and API keys stay strictly on your computer and are never shown here.',
+        : 'Currently using built-in sample emails on this computer. Account sign-in details stay private and are never shown here.',
     }),
     el(
       'dl',
@@ -289,7 +289,7 @@ export async function renderSettings(container, ctx, queryParams = null) {
     el('h3', { className: 'card-title', text: 'Safety Protections' }),
     el('p', {
       className: 'card-sub',
-      text: 'Built-in rules that keep you in control. Passwords, OAuth secrets, and API keys are never shown here.',
+      text: 'Built-in rules that keep you in control. Sign-in details and private keys are never shown here.',
     }),
     el(
       'dl',
@@ -298,12 +298,12 @@ export async function renderSettings(container, ctx, queryParams = null) {
       el('dd', {}, badge('Turned off — never sends', 'positive')),
       el('dt', { text: 'Your approval' }),
       el('dd', {}, badge('Required for every reply', 'positive')),
-      el('dt', { text: 'AI analysis' }),
+      el('dt', { text: 'AI summaries' }),
       el(
         'dd',
         {},
         badge(
-          data.aiProviderMode === 'live' ? 'Only when you click Analyze' : 'Local practice mode',
+          data.aiProviderMode === 'live' ? 'On sync & when you ask' : 'Offline practice mode',
           'positive',
         ),
       ),
@@ -317,7 +317,7 @@ export async function renderSettings(container, ctx, queryParams = null) {
         ),
       ),
       el('dt', { text: 'Where data lives' }),
-      el('dd', { text: 'Only on this computer (encrypted tokens + private local session)' }),
+      el('dd', { text: 'Saved privately on this computer only' }),
     ),
   );
   grid.appendChild(safetyCard);
@@ -393,9 +393,9 @@ export async function renderSettings(container, ctx, queryParams = null) {
     id: 'settings-reviewer-input',
     type: 'text',
     className: 'input',
-    placeholder: 'e.g. Sufyan',
+    placeholder: 'e.g. Alex Rivera',
     value: state.reviewerName,
-    attrs: { 'aria-label': 'Your name for approval history' },
+    attrs: { 'aria-label': 'Your name for activity history' },
   });
   const reviewerErr = el('div', { className: 'alert alert-error hidden', attrs: { role: 'alert' } });
 
@@ -459,9 +459,9 @@ export async function renderSettings(container, ctx, queryParams = null) {
 
   root.appendChild(grid);
 
-  // 5. Progressive Disclosure: Advanced technical & connection details
+  // 5. Progressive Disclosure: Technical & connection details
   root.appendChild(
-    disclosure('Advanced technical & connection details', [
+    disclosure('Technical details', [
       el(
         'dl',
         { className: 'meta-dl' },

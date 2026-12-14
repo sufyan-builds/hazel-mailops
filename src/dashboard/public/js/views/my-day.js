@@ -11,6 +11,7 @@ import {
   formatEmailSummaryForUser,
   formatPriority,
   formatRecommendedAction,
+  isRoutinePlumbingEvent,
 } from '../copy.js';
 import { clearNode, el, formatDateTime, formatShortDate, getTimeGreeting, parseSender } from '../dom.js';
 import { navigateTo, state } from '../state.js';
@@ -44,11 +45,12 @@ function attentionRank(item) {
 }
 
 export async function renderMyDay(container, ctx) {
-  const [ov, inboxData, pendingDraftsData, approvalsData] = await Promise.all([
+  const [ov, inboxData, pendingDraftsData, approvalsData, followUpsData] = await Promise.all([
     apiGet('/api/overview'),
     apiGet('/api/inbox'),
     apiGet('/api/drafts?status=pending_review'),
     apiGet('/api/approvals?limit=8'),
+    apiGet('/api/followups?status=open'),
   ]);
 
   ctx.updateShellMeta(ov);
@@ -56,6 +58,7 @@ export async function renderMyDay(container, ctx) {
   const inboxItems = inboxData.items || [];
   const pendingDrafts = pendingDraftsData.items || [];
   const recentDecisions = approvalsData.items || [];
+  const openFollowUpsList = followUpsData.items || [];
 
   const senderByMessageId = new Map();
   for (const item of inboxItems) {
@@ -257,11 +260,11 @@ export async function renderMyDay(container, ctx) {
         className: `summary-tile ${ov.counts.pendingDraftReviews > 0 ? 'summary-tile-attention' : 'summary-tile-positive'}`,
         on: { click: () => navigateTo('drafts', { draftStatus: 'pending_review' }) },
       },
-      el('span', { className: 'summary-tile-label', text: 'Replies to Review' }),
+      el('span', { className: 'summary-tile-label', text: 'Suggested Replies' }),
       el('span', { className: 'summary-tile-value', text: String(ov.counts.pendingDraftReviews) }),
       el('span', {
         className: 'summary-tile-note',
-        text: ov.counts.pendingDraftReviews > 0 ? 'Waiting for your approval' : 'None waiting right now',
+        text: ov.counts.pendingDraftReviews > 0 ? 'Waiting for your review' : 'None waiting right now',
       }),
     ),
     el(
@@ -277,10 +280,10 @@ export async function renderMyDay(container, ctx) {
         className: 'summary-tile-note',
         text:
           securityCount > 0
-            ? `${securityCount} blocked for safety`
+            ? `${securityCount} flagged for safety`
             : unanalyzedCount > 0
-              ? `${analyzedCount} analyzed • ${unanalyzedCount} waiting`
-              : 'Urgent or flagged emails',
+              ? `${analyzedCount} reviewed • ${unanalyzedCount} waiting`
+              : 'Urgent or important emails',
       }),
     ),
     el(
@@ -290,11 +293,11 @@ export async function renderMyDay(container, ctx) {
         className: `summary-tile ${openFollowUpsCount > 0 ? 'summary-tile-brand' : 'summary-tile-positive'}`,
         on: { click: () => navigateTo('followups', { followUpStatus: 'open' }) },
       },
-      el('span', { className: 'summary-tile-label', text: 'Open Follow-Ups' }),
+      el('span', { className: 'summary-tile-label', text: 'Open Follow-ups' }),
       el('span', { className: 'summary-tile-value', text: String(openFollowUpsCount) }),
       el('span', {
         className: 'summary-tile-note',
-        text: openFollowUpsCount > 0 ? 'Questions, deadlines & requests' : 'All follow-ups handled',
+        text: openFollowUpsCount > 0 ? 'Questions, deadlines & requests' : 'All follow-ups completed',
       }),
     ),
     el(
@@ -304,7 +307,7 @@ export async function renderMyDay(container, ctx) {
         className: 'summary-tile summary-tile-positive',
         on: { click: () => navigateTo('drafts', { draftStatus: 'approved' }) },
       },
-      el('span', { className: 'summary-tile-label', text: 'Approved & Saved' }),
+      el('span', { className: 'summary-tile-label', text: 'Approved Locally' }),
       el('span', { className: 'summary-tile-value', text: String(ov.counts.approvedDrafts) }),
       el('span', { className: 'summary-tile-note', text: 'Saved here — not sent' }),
     ),
@@ -579,22 +582,21 @@ export async function renderMyDay(container, ctx) {
               'div',
               { className: 'row-wrap' },
               el('span', { className: 'priority-row-title', text: item.subject }),
-              isSecurity ? badge('Safety warning', 'danger', 'shield') : null,
+              isSecurity ? badge('Suspicious content', 'danger', 'shield') : null,
               !isSecurity && (item.ai.priority === 'critical' || item.ai.priority === 'high')
                 ? badge(prio.label, prio.tone)
                 : null,
-              !isSecurity ? badge(formatCategory(item.ai.category), 'neutral') : null,
-              !isSecurity && item.questionCount > 0
-                ? badge(`${item.questionCount} ${item.questionCount === 1 ? 'question' : 'questions'}`, 'info')
-                : null,
               !isSecurity && (item.deadlines || []).length > 0
-                ? badge(`Timing: ${item.deadlines[0]}`, 'attention')
-                : null,
-              badge(actionInfo.label, actionInfo.tone),
+                ? badge(item.deadlines[0], 'attention')
+                : !isSecurity && item.questionCount > 0
+                  ? badge(`${item.questionCount} ${item.questionCount === 1 ? 'question' : 'questions'}`, 'info')
+                  : !isSecurity
+                    ? badge(actionInfo.label, actionInfo.tone)
+                    : null,
             ),
             el('div', {
               className: 'priority-row-meta',
-              text: `${sender.name} • ${formatShortDate(item.receivedAt)}`,
+              text: `${sender.name}${!isSecurity ? ` • ${formatCategory(item.ai.category)}` : ''} • ${formatShortDate(item.receivedAt)}`,
             }),
             el('div', {
               className: 'priority-row-excerpt',
@@ -609,8 +611,68 @@ export async function renderMyDay(container, ctx) {
   }
   leftCol.appendChild(attentionCard);
 
-  // 3c. Right rail: Recent Activity
-  const activityCard = el('section', { className: 'card stack-sm' });
+  // 3c. Right rail: Open Follow-ups (live commitments & unanswered questions)
+  const followUpCard = el('section', { className: 'card card-compact stack-sm' });
+  followUpCard.appendChild(
+    el(
+      'div',
+      { className: 'card-header' },
+      el(
+        'div',
+        {},
+        el('h3', { className: 'card-title', text: 'Open Follow-ups' }),
+        el('p', { className: 'card-sub', text: 'Questions, deadlines, and commitments to close.' }),
+      ),
+      openFollowUpsList.length > 0
+        ? el('button', {
+            type: 'button',
+            className: 'btn btn-ghost btn-xs',
+            text: 'See all →',
+            on: { click: () => navigateTo('followups', { followUpStatus: 'open' }) },
+          })
+        : null,
+    ),
+  );
+
+  if (openFollowUpsList.length === 0) {
+    followUpCard.appendChild(
+      el('p', {
+        className: 'card-sub',
+        text: 'All caught up — no open follow-ups right now.',
+      }),
+    );
+  } else {
+    const fuList = el('div', { className: 'stack-sm' });
+    for (const fu of openFollowUpsList.slice(0, 4)) {
+      const fuSender = parseSender(fu.from);
+      fuList.appendChild(
+        el(
+          'div',
+          { className: 'priority-row' },
+          el(
+            'div',
+            { className: 'priority-row-body' },
+            el('div', { className: 'priority-row-title', text: fu.subject }),
+            el('div', {
+              className: 'priority-row-meta',
+              text: `${fuSender.name}${(fu.deadlines || []).length > 0 ? ` • ${fu.deadlines[0]}` : ''}`,
+            }),
+          ),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-ghost btn-xs',
+            text: 'Open',
+            on: { click: () => navigateTo('inbox', { messageId: fu.messageId }) },
+          }),
+        ),
+      );
+    }
+    followUpCard.appendChild(fuList);
+  }
+  rightCol.appendChild(followUpCard);
+
+  // 3d. Right rail: Recent Activity (user decisions & meaningful milestones only — never internal telemetry)
+  const activityCard = el('section', { className: 'card card-compact stack-sm' });
   activityCard.appendChild(
     el(
       'div',
@@ -619,11 +681,12 @@ export async function renderMyDay(container, ctx) {
         'div',
         {},
         el('h3', { className: 'card-title', text: 'Recent Activity' }),
-        el('p', { className: 'card-sub', text: 'Your latest decisions and safety checks.' }),
+        el('p', { className: 'card-sub', text: 'Your latest completed work and decisions.' }),
       ),
     ),
   );
 
+  const meaningfulEvents = (ov.recentActivity || []).filter((ev) => !isRoutinePlumbingEvent(ev.eventType));
   const feed = el('div', { className: 'stack-sm' });
   if (recentDecisions.length > 0) {
     for (const dec of recentDecisions.slice(0, 4)) {
@@ -651,8 +714,8 @@ export async function renderMyDay(container, ctx) {
         ),
       );
     }
-  } else if ((ov.recentActivity || []).length > 0) {
-    for (const ev of ov.recentActivity.slice(0, 5)) {
+  } else if (meaningfulEvents.length > 0) {
+    for (const ev of meaningfulEvents.slice(0, 4)) {
       const info = formatAuditEvent(ev.eventType);
       feed.appendChild(
         el(
@@ -675,7 +738,7 @@ export async function renderMyDay(container, ctx) {
     feed.appendChild(
       el('p', {
         className: 'card-sub',
-        text: 'No decisions yet. Prepare suggested replies or open an email in Inbox to get started.',
+        text: 'No activity yet. Review a suggested reply or complete a follow-up to see your recent work here.',
       }),
     );
   }
@@ -688,13 +751,13 @@ export async function renderMyDay(container, ctx) {
       el('button', {
         type: 'button',
         className: 'btn btn-ghost btn-xs',
-        text: 'See Full History →',
+        text: 'View Activity →',
         on: { click: () => navigateTo('activity') },
       }),
       el('button', {
         type: 'button',
         className: 'btn btn-ghost btn-xs',
-        text: 'Security Log →',
+        text: 'Security →',
         on: { click: () => navigateTo('security') },
       }),
     ),
@@ -750,7 +813,7 @@ export async function renderMyDay(container, ctx) {
       el('button', {
         type: 'button',
         className: 'btn btn-secondary btn-xs',
-        text: isLiveGmail && !gmailConnected ? 'Connect Gmail' : 'Connection & Settings',
+        text: isLiveGmail && !gmailConnected ? 'Connect Gmail' : 'Settings',
         on: { click: () => navigateTo('settings') },
       }),
       !isLiveGmail || gmailConnected

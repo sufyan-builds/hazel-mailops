@@ -21,8 +21,8 @@ const CATEGORY_BADGES = {
 };
 
 const STATUS_TABS = [
-  { key: 'open', label: 'Open' },
-  { key: 'completed', label: 'Done' },
+  { key: 'open', label: 'Needs follow-up' },
+  { key: 'completed', label: 'Completed' },
   { key: 'dismissed', label: 'Dismissed' },
   { key: 'all', label: 'All' },
 ];
@@ -50,7 +50,7 @@ export async function renderFollowUps(container, ctx) {
         el('strong', { text: 'Conversations needing follow-up' }),
         el('div', {
           className: 'priority-row-meta',
-          text: 'Identified from actual questions, deadlines, and requests in your local snapshot. Marking Done saves locally — Gmail is never modified.',
+          text: 'Unanswered questions, deadlines, and customer requests found in your inbox. Completing a follow-up saves locally — Gmail is never changed.',
         }),
       ),
       badge(`${items.length} ${items.length === 1 ? 'item' : 'items'}`, items.length > 0 && activeStatus === 'open' ? 'attention' : 'neutral'),
@@ -85,13 +85,13 @@ export async function renderFollowUps(container, ctx) {
         description:
           activeStatus === 'open'
             ? 'You are caught up on detected questions, deadlines, and customer requests.'
-            : 'Switch tabs or inspect your Inbox to manage follow-ups.',
+            : 'Switch tabs or open Inbox to review other emails.',
         actions: [
           activeStatus !== 'open'
             ? el('button', {
                 type: 'button',
                 className: 'btn btn-secondary btn-sm',
-                text: 'Show Open Follow-Ups',
+                text: 'Show needs follow-up',
                 on: {
                   click: () => {
                     state.followUpFilter = 'open';
@@ -123,10 +123,10 @@ export async function renderFollowUps(container, ctx) {
       });
       const label =
         nextStatus === 'completed'
-          ? 'Marked follow-up as done locally.'
+          ? 'Follow-up marked complete.'
           : nextStatus === 'dismissed'
-            ? 'Dismissed follow-up locally.'
-            : 'Reopened follow-up.';
+            ? 'Follow-up dismissed.'
+            : 'Follow-up reopened.';
       showFeedback('success', label);
       await renderFollowUps(container, ctx);
     } catch (err) {
@@ -146,15 +146,14 @@ export async function renderFollowUps(container, ctx) {
     if (item.priority === 'critical' || item.priority === 'high') {
       pills.push(badge(prio.label, prio.tone));
     }
-    pills.push(badge(formatCategory(item.category), 'neutral'));
-    for (const dl of (item.deadlines || []).slice(0, 2)) {
-      pills.push(badge(`Timing: ${dl}`, 'attention'));
+    if ((item.deadlines || []).length > 0) {
+      pills.push(badge(`Timing: ${item.deadlines[0]}`, 'attention'));
     }
     if (item.draft) {
       const ds = formatDraftStatus(item.draft.status);
-      pills.push(badge(`Draft: ${ds.label}`, ds.tone));
+      pills.push(badge(`Reply: ${ds.label}`, ds.tone));
     }
-    if (item.status === 'completed') pills.push(badge('Done', 'positive', 'check'));
+    if (item.status === 'completed') pills.push(badge('Completed', 'positive', 'check'));
     if (item.status === 'dismissed') pills.push(badge('Dismissed', 'neutral'));
 
     const detailsNodes = [
@@ -162,19 +161,20 @@ export async function renderFollowUps(container, ctx) {
     ];
 
     if ((item.questionsAsked || []).length > 0) {
-      const qList = el('ul', {});
+      const qList = el('ul', { className: 'signal-list' });
       for (const q of item.questionsAsked.slice(0, 3)) {
         qList.appendChild(el('li', { text: q }));
       }
       detailsNodes.push(
         el(
           'div',
-          { className: 'checklist-callout' },
-          el('strong', {
+          {},
+          el('div', {
+            className: 'section-kicker',
             text:
               item.questionsAsked.length === 1
-                ? 'Question found in email'
-                : `${item.questionsAsked.length} questions found in email`,
+                ? 'Question asked in email'
+                : `${item.questionsAsked.length} questions asked in email`,
           }),
           qList,
         ),
@@ -185,7 +185,7 @@ export async function renderFollowUps(container, ctx) {
       detailsNodes.push(
         el('div', {
           className: 'priority-row-meta',
-          text: `Status updated ${formatDateTime(item.updatedAt)}${item.updatedBy ? ` by ${item.updatedBy}` : ''}`,
+          text: `Updated ${formatDateTime(item.updatedAt)}${item.updatedBy ? ` by ${item.updatedBy}` : ''}`,
         }),
       );
     }
@@ -194,7 +194,7 @@ export async function renderFollowUps(container, ctx) {
       el('button', {
         type: 'button',
         className: 'btn btn-secondary btn-xs',
-        text: 'Read Email',
+        text: 'Open email',
         on: { click: () => navigateTo('inbox', { messageId: item.messageId }) },
       }),
     ];
@@ -204,7 +204,7 @@ export async function renderFollowUps(container, ctx) {
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-xs',
-          text: item.draft.status === 'pending_review' ? 'Review Reply' : 'View Reply',
+          text: item.draft.status === 'pending_review' ? 'Review reply' : 'View reply',
           on: {
             click: () =>
               navigateTo('drafts', { draftId: item.draft.draftId, draftStatus: item.draft.status }),
@@ -216,7 +216,7 @@ export async function renderFollowUps(container, ctx) {
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-xs',
-          text: 'Draft Reply',
+          text: 'Draft reply',
           on: {
             click: async (e) => {
               const btn = e.currentTarget;
@@ -237,7 +237,7 @@ export async function renderFollowUps(container, ctx) {
               } catch (err) {
                 showFeedback('error', err.message);
                 btn.disabled = false;
-                btn.textContent = 'Draft Reply';
+                btn.textContent = 'Draft reply';
               }
             },
           },
@@ -250,7 +250,7 @@ export async function renderFollowUps(container, ctx) {
         el('button', {
           type: 'button',
           className: 'btn btn-ghost btn-xs',
-          text: 'Mark Done',
+          text: 'Complete follow-up',
           on: { click: (e) => updateStatus(item.messageId, 'completed', e.currentTarget, 'Saving…') },
         }),
         el('button', {
@@ -290,7 +290,7 @@ export async function renderFollowUps(container, ctx) {
               el('div', { className: 'priority-row-title', text: item.subject }),
               el('div', {
                 className: 'priority-row-meta',
-                text: `${sender.name} • ${formatShortDate(item.receivedAt)}`,
+                text: `${sender.name} • ${formatCategory(item.category)} • ${formatShortDate(item.receivedAt)}`,
               }),
             ),
           ),

@@ -4,13 +4,20 @@
  */
 import { apiGet } from '../api.js';
 import { avatar, badge, disclosure, emptyState } from '../components.js';
-import { formatDecision, formatDraftStatus } from '../copy.js';
+import { formatDecision, formatDraftStatus, formatManualEditNote } from '../copy.js';
 import { clearNode, el, formatDateTime, parseSender } from '../dom.js';
 import { navigateTo, state } from '../state.js';
 
 export async function renderActivity(container, ctx) {
-  const data = await apiGet('/api/approvals?limit=200');
+  const [data, inboxData] = await Promise.all([
+    apiGet('/api/approvals?limit=200'),
+    apiGet('/api/inbox').catch(() => ({ items: [] })),
+  ]);
   const allItems = data.items || [];
+  const senderByMessageId = new Map();
+  for (const m of inboxData.items || []) {
+    senderByMessageId.set(m.id, parseSender(m.from).name);
+  }
   const items =
     state.activityFilter === 'all'
       ? allItems
@@ -75,17 +82,17 @@ export async function renderActivity(container, ctx) {
   if (items.length === 0) {
     root.appendChild(
       emptyState({
-        title: allItems.length === 0 ? 'No decisions saved yet' : 'No matching decisions',
+        title: allItems.length === 0 ? 'No activity recorded yet' : 'No matching activity',
         description:
           allItems.length === 0
-            ? 'Approve, reject, or ask for changes in Review Replies to start building your history.'
+            ? 'Approve, edit, or reject a reply in Suggested Replies to see your activity history here.'
             : 'Try selecting a different filter above.',
         actions: [
           allItems.length === 0
             ? el('button', {
                 type: 'button',
                 className: 'btn btn-primary btn-sm',
-                text: 'Go to Review Replies',
+                text: 'Open Suggested Replies',
                 on: { click: () => navigateTo('drafts') },
               })
             : el('button', {
@@ -110,7 +117,12 @@ export async function renderActivity(container, ctx) {
   for (const item of items) {
     const info = formatDecision(item.decision);
     const currentStatus = formatDraftStatus(item.currentDraftStatus);
-    const sender = parseSender(item.sourceSenderRedacted);
+    const senderName =
+      senderByMessageId.get(item.sourceEmailId) || parseSender(item.sourceSenderRedacted).name;
+    const isManualEdit = /^Manual edit by /i.test(String(item.reason || ''));
+    const displayVerb = isManualEdit ? 'edited' : info.verb;
+    const displayBadge = isManualEdit ? { label: 'Reply edited', tone: 'info' } : info;
+    const cleanReason = item.reason ? formatManualEditNote(item.reason) : '';
 
     list.appendChild(
       el(
@@ -128,7 +140,7 @@ export async function renderActivity(container, ctx) {
               {},
               el('div', {
                 className: 'priority-row-title',
-                text: `${item.actor} ${info.verb} Version ${item.versionNumber} for ${sender.name}`,
+                text: `${item.actor} ${displayVerb} Version ${item.versionNumber} for ${senderName}`,
               }),
               el('div', {
                 className: 'priority-row-meta',
@@ -139,10 +151,10 @@ export async function renderActivity(container, ctx) {
           el(
             'div',
             { className: 'row-wrap' },
-            item.currentDraftStatus === item.decision
+            item.currentDraftStatus === item.decision && !isManualEdit
               ? badge(currentStatus.label, currentStatus.tone)
-              : badge(info.label, info.tone),
-            item.currentDraftStatus !== item.decision
+              : badge(displayBadge.label, displayBadge.tone),
+            item.currentDraftStatus !== item.decision || isManualEdit
               ? badge(`Now: ${currentStatus.label}`, currentStatus.tone)
               : null,
             el('button', {
@@ -159,10 +171,12 @@ export async function renderActivity(container, ctx) {
             }),
           ),
         ),
-        item.reason
-          ? el('div', { className: 'prose-box', text: item.reason })
-          : null,
-        disclosure('Advanced verification details', [
+        cleanReason && cleanReason !== item.reason
+          ? el('div', { className: 'priority-row-meta', text: `Note: ${cleanReason}` })
+          : item.reason && !isManualEdit
+            ? el('div', { className: 'prose-box', text: item.reason })
+            : null,
+        disclosure('Technical details', [
           el(
             'dl',
             { className: 'meta-dl' },

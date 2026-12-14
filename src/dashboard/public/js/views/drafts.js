@@ -21,11 +21,13 @@ import {
 import {
   formatConfidenceBand,
   formatDecision,
+  formatDraftExplanationForUser,
   formatDraftStatus,
   formatExternalSyncStatus,
+  formatManualEditNote,
   validateReviewerNameClient,
 } from '../copy.js';
-import { clearNode, el, formatDateTime, formatShortDate, parseSender } from '../dom.js';
+import { clearNode, el, formatDateTime, formatShortDate, parseSender, svgIcon } from '../dom.js';
 import { buildHash, navigateTo, saveReviewerName, state } from '../state.js';
 
 const QUICK_REFINEMENTS = [
@@ -165,8 +167,8 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     ),
   );
 
-  // Side-by-side comparison: Original Email vs Proposed Reply
-  const originalPanel = el('section', { className: 'card card-compact stack-sm' });
+  // Side-by-side comparison: Original Email vs Suggested Reply
+  const originalPanel = el('section', { className: 'reply-card-surface' });
   originalPanel.appendChild(
     el(
       'div',
@@ -233,7 +235,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       );
     });
     originalPanel.appendChild(
-      disclosure(`Prior messages in thread (${data.threadContext.length})`, priorNodes, false),
+      disclosure(`Earlier in this conversation (${data.threadContext.length})`, priorNodes, false),
     );
   }
 
@@ -243,22 +245,26 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       const rs = parseSender(rel.from);
       return el(
         'div',
-        { className: 'thread-card stack-sm' },
+        { className: 'related-row' },
         el(
           'div',
-          { className: 'row-between' },
-          el('strong', { text: `${rs.name} — ${rel.subject}` }),
-          badge('Related local history', 'info'),
+          { className: 'priority-row-body' },
+          el(
+            'div',
+            { className: 'row-wrap' },
+            el('strong', { text: `${rs.name} — ${rel.subject}` }),
+            badge('Earlier email', 'neutral'),
+          ),
+          el('div', { className: 'priority-row-meta', text: rel.snippet }),
         ),
-        el('div', { className: 'priority-row-meta', text: rel.snippet }),
       );
     });
     originalPanel.appendChild(
-      disclosure(`Related local emails via HazelJS RAG (${relatedHistory.length})`, relNodes, false),
+      disclosure(`Related emails (${relatedHistory.length})`, relNodes, false),
     );
   }
 
-  const replyPanel = el('section', { className: 'card card-compact stack-sm' });
+  const replyPanel = el('section', { className: 'reply-card-surface reply-card-surface-primary' });
   replyPanel.appendChild(
     el(
       'div',
@@ -282,16 +288,18 @@ async function loadDraftReviewStudio(draftId, detailPane) {
   replyPanel.appendChild(el('div', { className: 'prose-box-reply', text: ver.body }));
 
   if (ver.explanation) {
+    const cleanExpl = formatDraftExplanationForUser(ver.explanation);
     replyPanel.appendChild(
-      el('div', { className: 'priority-row-meta', text: `Why Hazel wrote this: ${ver.explanation}` }),
+      el('div', { className: 'priority-row-meta', text: cleanExpl }),
     );
   }
 
   if (ver.revisionInstruction) {
+    const cleanNote = formatManualEditNote(ver.revisionInstruction);
     replyPanel.appendChild(
       el('div', {
         className: 'alert alert-info',
-        text: `Updated based on your note: “${ver.revisionInstruction}”`,
+        text: `Your note: “${cleanNote}”`,
       }),
     );
   }
@@ -369,9 +377,9 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         id: 'draft-reviewer-input',
         type: 'text',
         className: 'input',
-        placeholder: 'e.g. Sufyan',
+        placeholder: 'e.g. Alex Rivera',
         value: state.reviewerName,
-        attrs: { 'aria-label': 'Your name for approval history' },
+        attrs: { 'aria-label': 'Your name for activity history' },
       });
       const saveBtn = el('button', {
         type: 'button',
@@ -401,7 +409,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         ),
       );
       reviewerStrip.appendChild(
-        el('span', { className: 'priority-row-meta', text: 'Saved with your decision in History' }),
+        el('span', { className: 'priority-row-meta', text: 'Saved with your decision in Activity' }),
       );
     }
   };
@@ -828,17 +836,28 @@ async function loadDraftReviewStudio(draftId, detailPane) {
           'div',
           { className: 'row-wrap' },
           el('button', {
+            id: 'copy-approved-reply-btn',
             type: 'button',
             className: 'btn btn-primary btn-sm',
-            text: 'Copy Reply Text',
             on: {
-              click: async () => {
+              click: async (e) => {
+                const btn = e.currentTarget;
                 try {
                   if (navigator.clipboard?.writeText) {
                     await navigator.clipboard.writeText(ver.body);
+                    const originalNodes = Array.from(btn.childNodes);
+                    clearNode(btn);
+                    btn.appendChild(svgIcon('check', 14));
+                    btn.appendChild(document.createTextNode('Copied reply'));
+                    setTimeout(() => {
+                      if (document.body.contains(btn)) {
+                        clearNode(btn);
+                        for (const n of originalNodes) btn.appendChild(n);
+                      }
+                    }, 2200);
                     showFeedback(
                       'success',
-                      'Copied approved reply text to clipboard. Paste into Gmail whenever you choose to send it manually.',
+                      'Copied approved reply to clipboard. Paste it into Gmail whenever you choose to send it manually.',
                     );
                   } else {
                     showFeedback('info', 'Select the reply text above to copy it manually.');
@@ -848,7 +867,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
                 }
               },
             },
-          }),
+          }, svgIcon('copy', 14), 'Copy Reply'),
           el('button', {
             type: 'button',
             className: 'btn btn-secondary btn-sm',
@@ -983,9 +1002,9 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     studio.appendChild(disclosure(`Past decisions (${bundle.decisions.length})`, decisionRows));
   }
 
-  // Collapsed Advanced & Verification Details
+  // Collapsed Technical Details
   studio.appendChild(
-    disclosure('Advanced & verification details', [
+    disclosure('Technical details', [
       el(
         'dl',
         { className: 'meta-dl' },
@@ -993,13 +1012,13 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         el('dd', { className: 'mono', text: draft.draftId }),
         el('dt', { text: 'Source email ID' }),
         el('dd', { className: 'mono', text: draft.sourceEmailId }),
-        el('dt', { text: 'Match confidence' }),
+        el('dt', { text: 'Confidence estimate' }),
         el('dd', { text: `${confBand.label} (${confBand.pct}%)` }),
-        el('dt', { text: 'Optimistic lock version' }),
+        el('dt', { text: 'Lock version' }),
         el('dd', { className: 'mono', text: String(draft.lockVersion) }),
         el('dt', { text: 'Content hash (SHA-256)' }),
         el('dd', { className: 'mono', text: ver.contentHash }),
-        el('dt', { text: 'Draft provider' }),
+        el('dt', { text: 'Assistant mode' }),
         el('dd', { text: `${ver.providerName} (${ver.providerMode} mode)` }),
         el('dt', { text: 'Local boundary' }),
         el('dd', { text: data.localOnlyNotice }),
@@ -1020,8 +1039,17 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
     state.draftStatusFilter && state.draftStatusFilter !== 'all'
       ? `?status=${encodeURIComponent(state.draftStatusFilter)}`
       : '';
-  let data = await apiGet(`/api/drafts${query}`);
+  const [initialData, inboxData] = await Promise.all([
+    apiGet(`/api/drafts${query}`),
+    apiGet('/api/inbox').catch(() => ({ items: [] })),
+  ]);
+  let data = initialData;
   let items = data.items || [];
+
+  const senderByMessageId = new Map();
+  for (const m of inboxData.items || []) {
+    senderByMessageId.set(m.id, parseSender(m.from).name);
+  }
 
   // If a specific draftId was requested via deep link or hash, make sure we find it even if in another status tab
   if (targetDraftId && !items.some((d) => d.draftId === targetDraftId) && state.draftStatusFilter !== 'all') {
@@ -1122,8 +1150,8 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
             : 'No replies in this list yet',
         description:
           state.draftStatusFilter === 'pending_review'
-            ? 'Ask Hazel to prepare suggested replies from your sample inbox, or open an email in Inbox to write one.'
-            : 'Switch tabs to check other replies, or prepare new suggested replies from your sample inbox.',
+            ? 'Prepare suggested replies from your inbox, or open any email in Inbox to draft one.'
+            : 'Switch tabs to check other replies, or open any email in Inbox to draft a new reply.',
         actions: [
           el('button', {
             type: 'button',
@@ -1189,7 +1217,8 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
   draftsDetailEl = detailPane;
 
   for (const d of items) {
-    const sender = parseSender(d.sourceSenderRedacted);
+    const senderName =
+      senderByMessageId.get(d.sourceEmailId) || parseSender(d.sourceSenderRedacted).name;
     const st = formatDraftStatus(d.status);
     const isSel = d.draftId === state.selectedDraftId;
 
@@ -1218,7 +1247,7 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
         el(
           'div',
           { className: 'queue-item-top' },
-          el('span', { className: 'queue-item-sender', text: sender.name }),
+          el('span', { className: 'queue-item-sender', text: senderName }),
           el('span', { text: formatShortDate(d.updatedAt) }),
         ),
         el('div', { className: 'queue-item-subject', text: d.sourceSubjectRedacted }),

@@ -343,6 +343,16 @@ describe('Final Sprint — Grounded Email Signals, @hazeljs/rag Context, Follow-
       const src = fs.readFileSync(file, 'utf8');
       expect(src).not.toMatch(/\.(innerHTML|outerHTML)\s*=/);
       expect(src).not.toMatch(/insertAdjacentHTML|document\.write\s*\(|\beval\s*\(/);
+      // Strip block & line comments to ensure no developer-facing package/engine names leak into rendered UI strings
+      const withoutComments = src
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '');
+      expect(withoutComments, `Developer terminology leaked in ${path.basename(file)}`).not.toMatch(
+        /@hazeljs\/|HazelJS Gatekeeper|HazelJS RAG|\bBM25\b|Agent Runtime|Execution ledger/i,
+      );
     }
+
+    const htmlSrc = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+    expect(htmlSrc).not.toMatch(/@hazeljs\/|HazelJS Gatekeeper|HazelJS RAG|\bBM25\b|Agent Runtime/i);
   });
 });

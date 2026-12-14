@@ -11,53 +11,53 @@ html[data-theme='light'] {
   color-scheme: light;
 
   /* Surfaces */
-  --bg-canvas: #f7f6f3;
+  --bg-canvas: #f8f7f4;
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
-  --bg-subtle: #f0efea;
-  --bg-hover: #f5f4f0;
-  --bg-scrim: rgba(24, 25, 27, 0.48);
+  --bg-subtle: #f2f1ec;
+  --bg-hover: #f6f5f1;
+  --bg-scrim: rgba(24, 25, 27, 0.45);
 
   /* Borders */
-  --border-subtle: #e6e4dd;
-  --border-strong: #cfcbc0;
+  --border-subtle: #e7e5de;
+  --border-strong: #d0ccc2;
 
   /* Typography colors */
-  --text-primary: #18191b;
-  --text-secondary: #4b5058;
-  --text-muted: #656b75;
+  --text-primary: #17191c;
+  --text-secondary: #484d56;
+  --text-muted: #646b76;
   --text-on-accent: #ffffff;
 
   /* Brand — Hazel Pine */
-  --brand-accent: #1f6e58;
-  --brand-accent-hover: #175745;
-  --brand-accent-soft: #eaf5f1;
-  --brand-accent-border: #b6dfd1;
+  --brand-accent: #1d6b55;
+  --brand-accent-hover: #155543;
+  --brand-accent-soft: #ecf6f2;
+  --brand-accent-border: #bfe3d5;
 
   /* Semantic Status — Attention (Warm Amber) */
-  --status-attention-fg: #9a5b06;
-  --status-attention-bg: #fef7e6;
-  --status-attention-border: #f5d896;
+  --status-attention-fg: #925405;
+  --status-attention-bg: #fef8ea;
+  --status-attention-border: #f3d99d;
 
   /* Semantic Status — Positive (Sage) */
   --status-positive-fg: #166534;
-  --status-positive-bg: #ecfdf3;
-  --status-positive-border: #a7e4be;
+  --status-positive-bg: #eefbf3;
+  --status-positive-border: #b4e6c7;
 
   /* Semantic Status — Danger (Crimson) */
   --status-danger-fg: #b42318;
-  --status-danger-bg: #fef2f2;
-  --status-danger-border: #f8c5c2;
+  --status-danger-bg: #fef3f2;
+  --status-danger-border: #f7c7c4;
 
   /* Semantic Status — Info (Slate Blue) */
-  --status-info-fg: #1d4ed8;
-  --status-info-bg: #eff6ff;
-  --status-info-border: #bfdbfe;
+  --status-info-fg: #1e4ec8;
+  --status-info-bg: #f0f6ff;
+  --status-info-border: #c5dcfe;
 
   /* Semantic Status — Neutral */
-  --status-neutral-fg: #4b5058;
-  --status-neutral-bg: #f0efea;
-  --status-neutral-border: #dcd9d0;
+  --status-neutral-fg: #4b515b;
+  --status-neutral-bg: #f1f0eb;
+  --status-neutral-border: #e2dfd7;
 
   /* Elevation */
   --shadow-xs: 0 1px 2px rgba(24, 25, 27, 0.04);

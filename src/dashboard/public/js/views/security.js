@@ -104,23 +104,16 @@ export async function renderSecurity(container, ctx) {
         el(
           'div',
           { className: 'protection-item' },
-          el('span', { className: 'protection-item-label', text: 'HazelJS Gatekeeper' }),
-          el('div', {}, badge('Default-deny enforce', 'positive')),
-          el('span', { className: 'protection-item-note', text: 'Authorizes every action and fails closed if audit fails.' }),
-        ),
-        el(
-          'div',
-          { className: 'protection-item' },
-          el('span', { className: 'protection-item-label', text: 'Suspicious command filter' }),
+          el('span', { className: 'protection-item-label', text: 'Approval & security' }),
           el('div', {}, badge('Active', 'positive')),
-          el('span', { className: 'protection-item-note', text: 'Blocks hidden instructions inside emails.' }),
+          el('span', { className: 'protection-item-note', text: 'Every action is checked and requires your approval.' }),
         ),
         el(
           'div',
           { className: 'protection-item' },
-          el('span', { className: 'protection-item-label', text: 'Private activity log' }),
-          el('div', {}, badge('Local only', 'positive')),
-          el('span', { className: 'protection-item-note', text: 'Sensitive details are stripped automatically.' }),
+          el('span', { className: 'protection-item-label', text: 'Suspicious content filter' }),
+          el('div', {}, badge('Active', 'positive')),
+          el('span', { className: 'protection-item-note', text: 'Blocks hidden instructions inside incoming emails.' }),
         ),
       ),
     ),
@@ -275,7 +268,7 @@ export async function renderSecurity(container, ctx) {
         contextBits.length > 0
           ? el('div', { className: 'priority-row-meta', text: contextBits.join(' • ') })
           : null,
-        disclosure('Advanced activity details', [
+        disclosure('Technical details', [
           el(
             'dl',
             { className: 'meta-dl' },

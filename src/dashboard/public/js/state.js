@@ -62,6 +62,7 @@ const ROUTE_ALIASES = {
   today: 'my-day',
   'follow-ups': 'followups',
   'review-replies': 'drafts',
+  'suggested-replies': 'drafts',
   ai: 'intelligence',
   insights: 'intelligence',
   approvals: 'activity',

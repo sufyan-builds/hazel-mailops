@@ -68,14 +68,15 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: none;
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 2px;
   box-shadow: var(--focus-ring);
 }
 
 /* App Shell */
 .app-shell {
   display: grid;
-  grid-template-columns: 238px minmax(0, 1fr);
+  grid-template-columns: 244px minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -163,6 +164,7 @@ summary:focus-visible {
 
 .nav-item {
   width: 100%;
+  min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -170,7 +172,7 @@ summary:focus-visible {
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  padding: 8px 11px;
   font-family: inherit;
   font-size: 13.5px;
   font-weight: 500;
@@ -351,13 +353,26 @@ summary:focus-visible {
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
-  padding: 6px 11px;
+  padding: 6px 12px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--status-attention-border);
   background: var(--status-attention-bg);
   color: var(--status-attention-fg);
   cursor: pointer;
-  transition: opacity var(--duration-fast) var(--ease-standard);
+  transition: opacity var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.mode-pill-live {
+  border-color: var(--brand-accent-border);
+  background: var(--brand-accent-soft);
+  color: var(--brand-accent);
+}
+
+.mode-pill-error {
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
 }
 
 .mode-pill:hover {
@@ -585,16 +600,17 @@ summary:focus-visible {
   background: var(--brand-accent-soft);
 }
 
-/* Badges / Status Pills */
+/* Badges / Status Pills — restrained, scannable hierarchy */
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 9px;
+  padding: 2px 8px;
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  border: 1px solid var(--status-neutral-border);
+  line-height: 1.45;
+  border: 1px solid transparent;
   background: var(--status-neutral-bg);
   color: var(--status-neutral-fg);
   white-space: nowrap;
@@ -667,11 +683,113 @@ summary:focus-visible {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-xs);
-  padding: 20px;
+  padding: 22px;
+  min-width: 0;
 }
 
 .card-compact {
-  padding: 16px;
+  padding: 16px 18px;
+}
+
+.section-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--text-muted);
+}
+
+.quiet-divider {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 4px 0;
+}
+
+.signal-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.signal-list li + li {
+  margin-top: 4px;
+}
+
+.brief-box {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--brand-accent);
+  border-radius: var(--radius-sm);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.brief-lead {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+.followup-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.local-safety-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.related-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.related-row:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.reply-card-surface {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reply-card-surface-primary {
+  border-color: var(--brand-accent-border);
+  box-shadow: var(--shadow-xs);
 }
 
 .card-header {
@@ -1046,8 +1164,9 @@ summary:focus-visible {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 14.5px;
-  line-height: 1.65;
+  line-height: 1.68;
   color: var(--text-primary);
+  max-width: 72ch;
 }
 
 .prose-box-reply {
@@ -1058,7 +1177,7 @@ summary:focus-visible {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 14.5px;
-  line-height: 1.7;
+  line-height: 1.72;
   color: var(--text-primary);
 }
 
@@ -1272,11 +1391,20 @@ details.disclosure[open] summary {
   margin: 0;
 }
 
-/* Settings Grid */
+/* Settings Grid — balanced 2x2 layout on desktop */
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+.settings-grid .meta-dl {
+  grid-template-columns: 132px minmax(0, 1fr);
+}
+
+.settings-grid .badge {
+  white-space: normal;
+  max-width: 100%;
 }
 
 /* Empty & Skeleton Loading States */
@@ -1516,6 +1644,20 @@ details.disclosure[open] summary {
   .mobile-menu-btn,
   .mobile-close-btn {
     display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .nav-item {
+    min-height: 44px;
+    padding: 10px 12px;
+  }
+  .btn,
+  .seg-btn {
+    min-height: 40px;
+  }
+  .icon-btn {
+    width: 40px;
+    height: 40px;
   }
   .topbar {
     padding: 12px 16px;
@@ -1547,18 +1689,28 @@ details.disclosure[open] summary {
   .mobile-back-btn {
     display: inline-flex;
   }
-  .intel-grid {
+  .intel-grid,
+  .settings-grid {
     grid-template-columns: 1fr;
   }
-  .meta-dl {
+  .meta-dl,
+  .settings-grid .meta-dl {
     grid-template-columns: 1fr;
   }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 560px) {
   .summary-strip,
   .skeleton-grid,
   .protection-grid {
     grid-template-columns: 1fr;
+  }
+  .priority-row,
+  .related-row {
+    flex-wrap: wrap;
+  }
+  .badge {
+    max-width: 100%;
+    white-space: normal;
   }
 }

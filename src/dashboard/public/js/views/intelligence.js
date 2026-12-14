@@ -58,9 +58,9 @@ export async function renderIntelligence(container, ctx) {
       el(
         'div',
         { className: 'alert-content' },
-        el('strong', { text: 'Suggestions only — Hazel never acts without you' }),
+        el('strong', { text: 'Suggestions only — you decide what happens next' }),
         el('span', {
-          text: 'Here is how Hazel grouped your sample emails and what details are missing. Nothing is sent or changed without your approval.',
+          text: 'See how Hazel grouped your emails, what needs attention, and which details should be verified before replying. Nothing is sent or changed without your approval.',
         }),
       ),
     ),
@@ -162,7 +162,7 @@ export async function renderIntelligence(container, ctx) {
     root.appendChild(
       emptyState({
         title: 'No emails match this filter',
-        description: 'Reset your filters to see insights for all sample emails.',
+        description: 'Reset your filters to see insights for all emails.',
         actions: [
           el('button', {
             type: 'button',
@@ -208,15 +208,16 @@ export async function renderIntelligence(container, ctx) {
             el('div', { className: 'priority-row-meta', text: formatShortDate(item.receivedAt) }),
           ),
         ),
-        isSecurity ? badge('Safety warning', 'danger', 'shield') : null,
+        isSecurity ? badge('Suspicious content', 'danger', 'shield') : null,
       ),
     );
 
     card.appendChild(el('h3', { className: 'card-title', text: item.subject }));
 
+    const confBand = formatConfidenceBand(res ? res.confidence : null, item.outcome.reviewRequired);
     const pills = el('div', { className: 'row-wrap' });
     if (!isAnalyzed && !isSecurity) {
-      pills.appendChild(badge('Not analyzed yet', 'neutral'));
+      pills.appendChild(badge('Not reviewed yet', 'neutral'));
     } else if (res) {
       const prio = formatPriority(res.priority);
       const act = formatRecommendedAction(res.suggestedNextAction);
@@ -224,8 +225,10 @@ export async function renderIntelligence(container, ctx) {
       if (res.priority === 'critical' || res.priority === 'high') {
         pills.appendChild(badge(prio.label, prio.tone));
       }
-      pills.appendChild(badge(formatIntent(res.intent), 'neutral'));
       pills.appendChild(badge(act.label, act.tone));
+      if (confBand.tone === 'attention') {
+        pills.appendChild(badge('Double-check details', 'attention'));
+      }
     } else {
       pills.appendChild(badge('Needs your review', 'attention'));
     }
@@ -236,7 +239,7 @@ export async function renderIntelligence(container, ctx) {
         text: isSecurity
           ? formatEmailSummaryForUser('', true)
           : !isAnalyzed
-            ? 'Hazel only analyzes synced emails when you ask. Click "Analyze This Email" to generate a summary and recommendation.'
+            ? 'Hazel only summarizes synced emails when you ask. Click "Analyze This Email" to see a summary and next step.'
             : res
               ? res.summary
               : (item.outcome.reviewReasons || []).map(formatReviewNoteForUser).filter(Boolean).join(' ') ||
@@ -246,24 +249,6 @@ export async function renderIntelligence(container, ctx) {
 
     if (res && res.priorityReason) {
       card.appendChild(el('div', { className: 'priority-row-meta', text: `Why it matters: ${res.priorityReason}` }));
-    }
-
-    // Accessible match indicator (zero inline style attributes; hidden when not analyzed yet)
-    const confBand = formatConfidenceBand(res ? res.confidence : null, item.outcome.reviewRequired);
-    if (isAnalyzed || isSecurity) {
-      const meter = el('progress', {
-        className: 'confidence-meter',
-        value: confBand.pct,
-        attrs: { max: '100', 'aria-label': `Match certainty: ${confBand.label}` },
-      });
-      card.appendChild(
-        el(
-          'div',
-          { className: 'confidence-row' },
-          meter,
-          badge(confBand.label, confBand.tone),
-        ),
-      );
     }
 
     const missingList = isAnalyzed
@@ -383,6 +368,8 @@ export async function renderIntelligence(container, ctx) {
     ];
     if (res) {
       detailRows.push(
+        el('dt', { text: 'Intent' }),
+        el('dd', { text: formatIntent(res.intent) }),
         el('dt', { text: 'Confidence score' }),
         el('dd', { text: `${confBand.pct}% (${confBand.label})` }),
       );
@@ -395,7 +382,7 @@ export async function renderIntelligence(container, ctx) {
     }
     if (res?.metadata) {
       detailRows.push(
-        el('dt', { text: 'Provider' }),
+        el('dt', { text: 'Assistant mode' }),
         el('dd', { text: `${res.metadata.providerName} (${res.metadata.mode} mode)` }),
         el('dt', { text: 'Model' }),
         el('dd', { className: 'mono', text: res.metadata.model }),
@@ -403,7 +390,7 @@ export async function renderIntelligence(container, ctx) {
         el('dd', { className: 'mono', text: res.suggestedNextAction }),
       );
     }
-    card.appendChild(disclosure('Advanced details', [el('dl', { className: 'meta-dl' }, ...detailRows)]));
+    card.appendChild(disclosure('Technical details', [el('dl', { className: 'meta-dl' }, ...detailRows)]));
 
     grid.appendChild(card);
   }

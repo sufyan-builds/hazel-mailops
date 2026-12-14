@@ -198,7 +198,7 @@ export function openApprovalModal({ draft, version, actor, onConfirm }) {
   );
 
   body.appendChild(
-    disclosure('Advanced verification details', [
+    disclosure('Technical details', [
       el(
         'dl',
         { className: 'meta-dl' },

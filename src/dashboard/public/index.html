@@ -48,7 +48,7 @@
 
         <nav class="nav-groups" aria-label="Workspace views">
           <div class="nav-group">
-            <div class="nav-group-label">Everyday</div>
+            <div class="nav-group-label">Workspace</div>
             <button type="button" class="nav-item" data-view="my-day" aria-current="page">
               <span class="nav-item-main">
                 <span class="nav-icon" data-icon="sun" aria-hidden="true"></span>
@@ -62,19 +62,19 @@
               </span>
               <span class="nav-pill" id="nav-badge-inbox">0</span>
             </button>
-            <button type="button" class="nav-item" data-view="followups">
-              <span class="nav-item-main">
-                <span class="nav-icon" data-icon="check" aria-hidden="true"></span>
-                <span>Follow-Ups</span>
-              </span>
-              <span class="nav-pill nav-pill-attention hidden" id="nav-badge-followups">0</span>
-            </button>
             <button type="button" class="nav-item" data-view="drafts">
               <span class="nav-item-main">
                 <span class="nav-icon" data-icon="edit" aria-hidden="true"></span>
-                <span>Review Replies</span>
+                <span>Suggested Replies</span>
               </span>
               <span class="nav-pill nav-pill-attention hidden" id="nav-badge-pending">0</span>
+            </button>
+            <button type="button" class="nav-item" data-view="followups">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="check" aria-hidden="true"></span>
+                <span>Follow-ups</span>
+              </span>
+              <span class="nav-pill nav-pill-attention hidden" id="nav-badge-followups">0</span>
             </button>
           </div>
 
@@ -89,13 +89,13 @@
             <button type="button" class="nav-item" data-view="activity">
               <span class="nav-item-main">
                 <span class="nav-icon" data-icon="clock" aria-hidden="true"></span>
-                <span>History</span>
+                <span>Activity</span>
               </span>
             </button>
           </div>
 
           <div class="nav-group">
-            <div class="nav-group-label">Safety &amp; Settings</div>
+            <div class="nav-group-label">Safety &amp; Setup</div>
             <button type="button" class="nav-item" data-view="security">
               <span class="nav-item-main">
                 <span class="nav-icon" data-icon="shield" aria-hidden="true"></span>
@@ -155,8 +155,8 @@
               id="header-mode-pill"
               title="See connection status and safety protections"
             >
-              <span class="mode-dot mode-dot-simulated" aria-hidden="true"></span>
-              <span id="header-mode-label">Practice Mode • No Emails Sent</span>
+              <span class="mode-dot mode-dot-simulated" id="header-mode-dot" aria-hidden="true"></span>
+              <span id="header-mode-label">Practice Mode • No emails sent</span>
             </button>
 
             <button

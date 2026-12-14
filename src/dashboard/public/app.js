@@ -83,39 +83,61 @@ function updateShellMeta(overviewData) {
   const aiStatus = overviewData.aiStatus;
   const gmailAuth = overviewData.gmailAuth;
   if (mode) {
+    const headerPill = document.getElementById('header-mode-pill');
+    const headerDot = document.getElementById('header-mode-dot');
+    const sidebarDot = document.getElementById('sidebar-mode-dot');
     const headerLabel = document.getElementById('header-mode-label');
     const sideTitle = document.getElementById('sidebar-mode-title');
     const sideSub = document.getElementById('sidebar-mode-sub');
+
+    const applyModeTone = (tone) => {
+      if (headerPill) {
+        headerPill.classList.remove('mode-pill-simulated', 'mode-pill-live', 'mode-pill-error');
+        headerPill.classList.add(`mode-pill-${tone}`);
+      }
+      for (const dot of [headerDot, sidebarDot]) {
+        if (!dot) continue;
+        dot.classList.remove('mode-dot-simulated', 'mode-dot-live', 'mode-dot-error');
+        dot.classList.add(`mode-dot-${tone}`);
+      }
+    };
+
     if (mode.gmailMode === 'live') {
       const connected = gmailAuth?.state === 'authenticated';
       if (connected) {
+        applyModeTone('live');
         const who = gmailAuth?.accountEmailMasked || 'Read-only';
-        if (headerLabel) headerLabel.textContent = 'Gmail Connected (Read-Only) • No Emails Sent';
+        if (headerLabel) headerLabel.textContent = 'Gmail Connected (Read-Only) • No emails sent';
         if (sideTitle) sideTitle.textContent = 'Gmail Connected';
         if (sideSub) sideSub.textContent = `${who} • Nothing is sent`;
       } else {
-        if (headerLabel) headerLabel.textContent = 'Gmail Not Connected • Read-Only Mode';
+        applyModeTone(gmailAuth?.state === 'error' || gmailAuth?.state === 'revoked' ? 'error' : 'simulated');
+        if (headerLabel) headerLabel.textContent = 'Gmail Not Connected • Read-Only';
         if (sideTitle) sideTitle.textContent = gmailAuth?.configured ? 'Connect Gmail' : 'Gmail Setup';
         if (sideSub) sideSub.textContent = 'Open Settings to connect';
       }
     } else if (mode.gmailMode === 'mock' && mode.aiMode === 'live') {
+      const isErr = aiStatus?.connectivityState === 'error';
+      applyModeTone(isErr ? 'error' : 'simulated');
       const stateLabel =
         aiStatus?.connectivityState === 'connected_verified'
-          ? 'Gemini Connected'
-          : aiStatus?.connectivityState === 'error'
-            ? 'Gemini Error'
-            : 'Gemini Configured';
-      if (headerLabel) headerLabel.textContent = `${stateLabel} • Sample Inbox • No Emails Sent`;
-      if (sideTitle) sideTitle.textContent = stateLabel;
+          ? 'Assistant Ready'
+          : isErr
+            ? 'Assistant Issue'
+            : 'Assistant Configured';
+      if (headerLabel) headerLabel.textContent = `Practice Mode • ${stateLabel} • No emails sent`;
+      if (sideTitle) sideTitle.textContent = 'Practice Mode';
       if (sideSub) sideSub.textContent = 'Sample emails • Nothing is sent';
     } else if (mode.simulationMode || !mode.realIntegrationsConnected) {
-      if (headerLabel) headerLabel.textContent = 'Practice Mode • No Emails Sent';
+      applyModeTone('simulated');
+      if (headerLabel) headerLabel.textContent = 'Practice Mode • No emails sent';
       if (sideTitle) sideTitle.textContent = 'Practice Mode';
       if (sideSub) sideSub.textContent = 'Sample emails • Nothing is sent';
     } else {
-      if (headerLabel) headerLabel.textContent = mode.dryRun ? 'Connected • Read-Only' : 'Connected • No Emails Sent';
+      applyModeTone('live');
+      if (headerLabel) headerLabel.textContent = 'Connected (Read-Only) • No emails sent';
       if (sideTitle) sideTitle.textContent = 'Gmail Connected';
-      if (sideSub) sideSub.textContent = mode.dryRun ? 'Read-only • Nothing is sent' : 'Your approval required • Never sends';
+      if (sideSub) sideSub.textContent = 'Read-only • Nothing is sent';
     }
   }
 }
@@ -269,6 +291,9 @@ function bindShellEvents() {
 
     if (e.key === 'Escape') {
       setMobileDrawerOpen(false);
+      for (const drawer of document.querySelectorAll('.inline-drawer:not(.hidden)')) {
+        drawer.classList.add('hidden');
+      }
       return;
     }
 
