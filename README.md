@@ -1,56 +1,123 @@
 # Hazel MailOps
 
-**A calm, local AI email assistant that helps you see what needs your attention, track follow-ups, and prepare replies safely — while you stay in complete control.**
+**Your inbox, organized around what matters.**
 
-> **Safety First:** Hazel MailOps runs locally on your computer (`127.0.0.1`), connects to Gmail in **strictly read-only mode**, requires your explicit approval before saving any reply, and **never sends, edits, or deletes emails** in Gmail.
+A human-controlled AI email operations assistant that helps you understand important messages, prepare replies and keep follow-ups from slipping through the cracks.
 
----
+[![License: MIT](https://img.shields.io/badge/License-MIT-1d6b55.svg)](package.json)
+[![Node.js 22+](https://img.shields.io/badge/Node.js-22.13%2B-339933.svg)](docs/ARCHITECTURE.md)
+[![Gmail Read-Only](https://img.shields.io/badge/Gmail-Read--Only-1e4ec8.svg)](#privacy-and-safety)
+[![Runs Locally](https://img.shields.io/badge/Runs-Locally%20on%20127.0.0.1-484d56.svg)](#try-it-locally)
 
-## What Hazel MailOps Does
+[See Screenshots](#product-screenshots) · [How It Works](#how-it-works) · [Try It Locally](#try-it-locally) · [Launch Video](marketing/hazel-mailops-launch/hazel-mailops-linkedin-30s.mp4) · [Technical Architecture](docs/ARCHITECTURE.md)
 
-Managing a busy inbox means sorting urgent customer issues, unanswered questions, deadlines, and billing notices from routine updates and noise. Hazel MailOps helps everyday professionals, founders, managers, and small teams turn incoming emails into clear, manageable work:
+![Hazel MailOps Today workspace in offline Practice Mode](docs/screenshots/today-overview.png)
 
-- **Today (`#my-day`):** Start with one clear daily view of replies waiting for your review, urgent or flagged emails, open follow-ups, and recent completed work.
-- **Inbox (`#inbox`):** Read emails comfortably with plain-language key takeaways, extracted sender questions, deadlines, details to double-check before replying, and related earlier emails from your saved inbox.
-- **Suggested Replies (`#drafts`):** Compare the original email side-by-side with a suggested reply, edit the subject or message directly, ask Hazel for changes, review version history, approve locally, and copy approved reply text with one click.
-- **Follow-ups (`#followups`):** Track conversations with unanswered questions, deadlines, or customer requests across **Needs follow-up**, **Completed**, and **Dismissed** views without changing anything in Gmail.
-- **Insights, Activity & Security (`#intelligence`, `#activity`, `#security`):** See how emails were prioritized, browse a read-only history of your decisions, and review active safety protections with optional expandable technical details.
-
----
-
-## Screenshots (Offline Practice Mode)
-
-> All screenshots below were captured in **Practice Mode** using fictional sample emails. No real Gmail account or personal email data is shown.
-
-### Today — Daily Priorities & Open Follow-ups
-![Hazel Today workspace in offline Practice Mode](docs/screenshots/today-overview.png)
-
-### Inbox — Key Takeaways, Sender Questions & Related Emails
-![Hazel Inbox reading pane showing key takeaways, sender questions, follow-up tracking, and related emails](docs/screenshots/inbox-detail.png)
-
-### Suggested Replies — Side-by-Side Review, Direct Editing & Local Approval
-![Hazel Suggested Replies workspace showing edited Version 2 reply alongside the original email](docs/screenshots/draft-review.png)
-
-### Follow-ups — Unanswered Questions, Deadlines & Open Requests
-![Hazel Follow-ups view organizing conversations needing follow-up](docs/screenshots/followups-view.png)
-
-### Insights — Clear Priorities & Details to Verify
-![Hazel Insights cards showing suspicious content protection and urgent issues](docs/screenshots/insights-view.png)
-
-### Settings — Connection Status, Safety Protections & Theme
-![Hazel Settings view showing Practice Mode, safety protections, theme selector, and reviewer name](docs/screenshots/settings-safety.png)
+> **Important:** Hazel MailOps is a local, single-user assistant. It connects to Gmail strictly in **read-only mode**, keeps approved replies on your computer, and **never sends, modifies, or deletes emails** in Gmail. Start immediately in offline **Practice Mode** with fictional sample emails — no account or API key required.
 
 ---
 
-## Quick Start (Offline Practice Mode)
+## The Problem
 
-You can try the full application immediately with built-in sample emails — no Gmail account or API key required.
+Everyday inboxes mix urgent customer requests, questions, invoices, scheduling threads, and routine notifications into one endless list:
 
-### Prerequisites
+- **Important emails get buried** under newsletters and status updates.
+- **Requests and deadlines are easy to miss** inside multi-message threads.
+- **Finding previous context takes time** when related emails live in separate conversations.
+- **Preparing thoughtful replies takes effort**, especially when details need to be verified first.
+- **Follow-ups get forgotten** once an email scrolls out of sight.
+
+---
+
+## What Hazel Does
+
+- **Understands incoming email:** Summarizes messages in plain language and highlights why a message matters.
+- **Highlights important messages:** Surfaces urgent requests, customer issues, and suspicious messages in one calm **Today** view.
+- **Extracts questions and deadlines:** Pulls out literal sender questions, dates, and timing cues directly from the email text.
+- **Finds related conversations:** Shows related emails from your saved inbox right beside the message you are reading.
+- **Prepares editable suggested replies:** Drafts replies side-by-side with the original email so you can edit the wording, request revisions, review version history, and approve locally.
+- **Tracks follow-ups:** Keeps unanswered questions, deadlines, and customer requests organized across **Needs follow-up**, **Completed**, and **Dismissed** lists.
+- **Keeps approval and activity visible:** Records every reply you edit, approve, or reject in a clear read-only Activity log while blocking suspicious hidden instructions.
+
+---
+
+## Product Screenshots
+
+> All screenshots below are real `1440 × 900` captures from offline **Practice Mode** using fictional `.example` accounts. No real Gmail data or credentials are shown.
+
+### 1. Today — Daily Focus, Needs Attention & Open Follow-ups
+![Hazel MailOps Today dashboard](docs/screenshots/today-overview.png)
+*Start your day with replies awaiting review, urgent or flagged messages, open follow-ups, and recent completed decisions.*
+
+### 2. Inbox — Key Takeaways, Sender Questions & Related Emails
+![Hazel MailOps Inbox reading pane with key takeaways and related emails](docs/screenshots/inbox-detail.png)
+*Read messages comfortably with extracted questions, timing signals, missing-context checklists, follow-up controls, and related earlier emails.*
+
+### 3. Suggested Replies — Side-by-Side Review, Direct Editing & Local Approval
+![Hazel MailOps Suggested Replies workspace showing edited Version 2 draft](docs/screenshots/draft-review.png)
+*Compare the original email against your suggested reply, edit directly into a new version, check missing details, approve locally, and copy the text into Gmail when you choose to send.*
+
+### 4. Follow-ups — Keep Commitments and Deadlines Visible
+![Hazel MailOps Follow-ups workspace](docs/screenshots/followups-view.png)
+*Track unanswered questions, deadlines, and customer requests locally across Needs follow-up, Completed, and Dismissed tabs without altering Gmail.*
+
+### 5. Insights — Priorities, Warnings & Missing Details
+![Hazel MailOps Insights view](docs/screenshots/insights-view.png)
+*Review how analyzed emails were categorized, why urgent items were escalated, and which suspicious emails were blocked automatically.*
+
+### 6. Settings & Safety — Clear Boundaries and Connection Status
+![Hazel MailOps Settings and Safety Protections view](docs/screenshots/settings-safety.png)
+*See active read-only protections, manage your optional Gmail connection, switch between Light, Dark, and System themes, and save your reviewer name.*
+
+---
+
+## How It Works
+
+1. **Connect Gmail or open offline Practice Mode:** Launch Hazel locally and try Practice Mode immediately, or connect a Gmail account with read-only access.
+2. **Review important emails:** Open **Today** or **Inbox** to see urgent messages, safety warnings, and key takeaways first.
+3. **Understand requests and deadlines:** Check extracted questions, timing cues, and related earlier emails in one place.
+4. **Review suggested replies:** Open **Suggested Replies** to compare Hazel's draft beside the original conversation.
+5. **Edit and approve locally:** Adjust the wording yourself (or ask Hazel for revisions) and confirm the exact version under your name.
+6. **Copy the approved reply into Gmail:** Click **Copy Reply** and paste into Gmail whenever you are ready to send manually.
+7. **Track outstanding follow-ups:** Complete or reopen follow-ups in **Follow-ups** so commitments never slip through the cracks.
+
+---
+
+## Privacy and Safety
+
+Hazel MailOps is built around explicit human control:
+
+- **Gmail integration is strictly read-only:** Only the `gmail.readonly` permission is requested and verified.
+- **No email is sent automatically:** Sending is permanently disabled; there is no Send button and no email-sending endpoint.
+- **Approved replies remain local:** Approvals lock and store the exact reply version on your computer only — Hazel does not write drafts into Gmail.
+- **User approval is required:** Every reply requires your name and an explicit confirmation step before it can be marked approved.
+- **Practice Mode uses fictional data:** Default startup runs completely offline against synthetic `.example` emails.
+- **Transparent live AI boundary:** When you opt into live Gemini summaries, bounded email content (up to 4,000 characters) is sent server-side to Google's Generative Language API. Passive page loads never trigger Gmail or Gemini calls.
+- **Runs locally on your machine:** The dashboard binds strictly to `127.0.0.1`, keeps sign-in tokens encrypted locally, and never exposes secrets to the browser.
+
+For the full security model and vulnerability reporting guidance, see [SECURITY.md](SECURITY.md).
+
+---
+
+## Current Product Status and Limitations
+
+Hazel MailOps is intentionally transparent about what it is today:
+
+- **Experimental single-user localhost MVP:** Built for local use on `127.0.0.1`, not as a hosted multi-user SaaS application.
+- **Gmail read-only only:** Hazel reads recent Inbox messages on demand (`Sync Inbox` / `Load Older Emails`) and cannot modify labels, mark messages read, archive, or delete emails.
+- **No Gmail draft write-back and no email sending:** Approved replies stay on your computer until you copy and send them manually.
+- **Local SQLite persistence:** Snapshots, follow-ups, drafts, and activity logs are stored locally in `.data/mailops.sqlite`.
+- **Heuristic suspicious-content screening:** Built-in prompt-injection checks provide defense-in-depth, not a guarantee — always read the original email before acting.
+
+---
+
+## Try It Locally
+
+### Requirements
 - **Node.js** `22.13+`, `24+`, or `26+`
 - **npm** (included with Node.js)
 
-### Install & Run
+### 1. Install and Run Offline Practice Mode
 
 ```bash
 git clone https://github.com/sufyan-builds/hazel-mailops.git
@@ -59,33 +126,26 @@ npm ci
 npm run dashboard
 ```
 
-Open **http://127.0.0.1:4173** in your browser. Hazel starts in **Practice Mode** with 10 realistic sample emails (a multi-question sales inquiry, urgent customer complaint, meeting request, multi-message work thread with a deadline, overdue invoice, marketing offer, automated notification, personal note, and a suspicious email blocked for safety).
+Open **http://127.0.0.1:4173** in your browser. Hazel launches directly in offline **Practice Mode** with 10 fictional sample emails.
 
----
+### 2. Optional: Environment & Read-Only Gmail Setup
 
-## Optional: Connect Your Gmail Account (Read-Only)
+Copy [`.env.example`](.env.example) to `.env` (ignored by Git) only when you want to connect a test Gmail account or enable live Gemini summaries:
 
-When you are ready to inspect a real inbox (we recommend starting with a test Gmail account):
-
-1. Open [Google Cloud Console](https://console.cloud.google.com/), create or select a project, and enable the **Gmail API**.
-2. Configure the **OAuth consent screen** (External, Testing mode), add your test Gmail address under **Test users**, and add only the read-only scope:
-   `https://www.googleapis.com/auth/gmail.readonly`
-3. Create an **OAuth client ID**:
-   - **Desktop app** (recommended for localhost), **or**
-   - **Web application** with Authorized redirect URI `http://127.0.0.1:4173/oauth2callback`.
-4. Download the client JSON file and save it as `credentials.json` in the project root (automatically ignored by Git).
-5. Copy `.env.example` to `.env` (also ignored by Git) and set:
+1. In [Google Cloud Console](https://console.cloud.google.com/), enable the **Gmail API**, configure an OAuth consent screen in **Testing** mode with your test address, and add only the `https://www.googleapis.com/auth/gmail.readonly` scope.
+2. Create an **OAuth client ID** (**Desktop app** recommended, or **Web application** with redirect URI `http://127.0.0.1:4173/oauth2callback`), download the JSON, and save it as `credentials.json` in the project root (ignored by Git).
+3. In `.env`, set:
    ```dotenv
    MAILOPS_GMAIL_PROVIDER=gmail
    DRY_RUN=true
    ALLOW_EXTERNAL_WRITES=false
    ```
-6. Start `npm run dashboard`, open **Settings**, and click **Connect Gmail**.
-7. Click **Sync Inbox** to load recent inbox emails (read-only). You can disconnect at any time from **Settings → Disconnect Gmail** to revoke access and clear cached local data.
+   *(On macOS/Linux, also set a 64-hex-character `MAILOPS_TOKEN_ENCRYPTION_KEY`; Windows encrypts tokens automatically via DPAPI.)*
+4. Restart `npm run dashboard`, open **Settings**, click **Connect Gmail**, and click **Sync Inbox**.
 
-### Optional: Enable Live Gemini Summaries
+### 3. Optional: Enable Live Gemini Summaries
 
-To use Google's Gemini API instead of the built-in offline practice summaries, add your server-side API key to local `.env`:
+Add your Gemini API key from [Google AI Studio](https://aistudio.google.com/) to your local `.env`:
 
 ```dotenv
 MAILOPS_AI_PROVIDER=gemini
@@ -93,55 +153,28 @@ GEMINI_API_KEY=your_local_key_here
 GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
-> **Note:** When live Gemini is enabled, bounded email text (up to 4,000 characters) is sent server-side to Google's Generative Language API and may incur usage according to your Google AI Studio / Cloud plan. Passive page loads never trigger Gemini or Gmail API calls.
+### 4. Testing & Verification Commands
 
----
-
-## Safety Boundaries & What Is Not Automated
-
-| Action | Behavior |
-|---|---|
-| Reading Gmail | Runs only when you click **Sync Inbox** or **Load Older Emails** (strictly read-only) |
-| Summarizing emails | Runs in bounded batches (up to 10 emails) after explicit sync, or on demand when you click **Analyze This Email** |
-| Suspicious content protection | Automatically checks emails for hidden prompt-injection instructions and blocks suggested replies when detected |
-| Suggested replies | Prepared only when you ask; every manual edit or AI revision saves a new version for fresh review |
-| Approving a reply | Never automated — requires your name and explicit confirmation of the exact reply version |
-| Sending emails or editing Gmail | **Permanently disabled.** Approved replies stay saved on your computer; use **Copy Reply** to paste into Gmail whenever you choose to send manually |
-
----
-
-## Current Limitations
-
-- **Single-user local application:** Designed to run on `127.0.0.1` for one local user, not as a hosted multi-tenant SaaS service.
-- **No email sending or Gmail draft write-back:** Hazel does not send emails, modify Gmail read/unread state, or create drafts inside Gmail.
-- **Bounded inbox coverage:** Syncs recent Inbox messages in bounded batches (default 50 initially, plus on-demand **Load Older Emails**).
-- **External AI privacy boundary:** Only Practice Mode is 100% offline. Enabling live Gemini sends bounded email content to Google's API server-side.
-- **Local storage boundary:** Data and history are stored locally in `.data/mailops.sqlite` (not a cloud database or HazelJS Durable Execution cluster). On macOS/Linux, set a 64-hex-character `MAILOPS_TOKEN_ENCRYPTION_KEY` in `.env` for encrypted Gmail token storage (Windows uses DPAPI automatically).
-- **Heuristic safety screening:** Suspicious-content detection reduces risk as defense-in-depth, not an absolute guarantee — always read the original email before acting.
-
----
-
-## Verification & Technical Documentation
+Tests are isolated from your local `.env` and always run offline against deterministic mocks:
 
 ```bash
 npm run typecheck   # TypeScript strict type-checking
-npm test            # 304 offline automated tests across 17 test files
+npm test            # Full offline Vitest suite (304 tests across 17 test files)
 npm run build       # Production TypeScript build
 npm audit           # Dependency vulnerability check
 ```
 
-- **Engineering Architecture, HazelJS Agent OS Integrations & Environment Reference:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- **Security Architecture & Vulnerability Reporting:** [SECURITY.md](SECURITY.md)
+---
 
-### Troubleshooting
+## Technical Architecture
 
-- **`redirect_uri_mismatch` during Google sign-in:** Ensure `http://127.0.0.1:4173/oauth2callback` matches your Google Cloud OAuth client's Authorized redirect URIs, or use a Desktop OAuth client.
-- **Google shows "Access blocked" in Testing mode:** Add your Gmail address under **Google Cloud Console → Google Auth Platform → Audience → Test users**.
-- **Missing recent email:** Click **Sync Inbox** in Inbox or Today (top-bar **Refresh** reloads your saved local view without calling Gmail or Gemini).
-- **Reset local data:** Stop the dashboard and delete `.data/mailops.sqlite*` (and `.data/gmail-tokens.enc.json` to clear local tokens).
+Under the calm everyday interface, Hazel MailOps combines TypeScript, built-in `node:sqlite`, strict Zod schema validation, localhost CSRF/CSP protections, and the open-source [HazelJS](https://github.com/hazel-js/hazeljs) framework for agent orchestration, execution governance, local context retrieval, and golden evaluation testing.
+
+For the full system diagram, HazelJS integration details, environment variable reference, CLI commands, and repository layout, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ---
 
-## License
+## Credits & License
 
-MIT — see [`package.json`](package.json).
+- Built independently by **Sufyan** ([`sufyan-builds`](https://github.com/sufyan-builds)) using the open-source [HazelJS](https://github.com/hazel-js/hazeljs) framework. Hazel MailOps is an independent community project and is not officially affiliated with or sponsored by HazelJS or Google.
+- Licensed under the **MIT License** — see [`package.json`](package.json).

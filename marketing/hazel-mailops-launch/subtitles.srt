@@ -1,0 +1,27 @@
+1
+00:00:00,550 --> 00:00:02,140
+Your inbox shouldn't run your day.
+
+2
+00:00:03,150 --> 00:00:07,680
+Hazel MailOps helps you see what matters, understand each request, and catch important deadlines.
+
+3
+00:00:08,500 --> 00:00:10,762
+It brings related conversations together,
+
+4
+00:00:13,450 --> 00:00:15,442
+prepares replies for you to review and edit,
+
+5
+00:00:19,250 --> 00:00:21,973
+and keeps follow-ups in one clear workspace.
+
+6
+00:00:23,550 --> 00:00:26,838
+You stay in control: every reply is reviewed and copied by you before sending.
+
+7
+00:00:27,050 --> 00:00:29,845
+Less inbox noise. More focus on work that matters.
