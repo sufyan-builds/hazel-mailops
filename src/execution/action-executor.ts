@@ -33,23 +33,54 @@ interface LedgerEntry {
   label?: string;
   approval: 'pending' | 'approved' | 'rejected' | 'invalid';
   consumed: boolean;
+  /**
+   * Synchronous hook run after every authorization check passed and immediately before the side effect.
+   * The pipeline uses it to durably record that the action boundary was crossed. Bound to this
+   * authorization (not to the executor) so a shared executor can never run another run's hook.
+   */
+  beforeExecute?: () => void;
   result?: ExecutionResult;
 }
 
+export interface ActionExecutorOptions {
+  /**
+   * Allow authorizations that carry no durable `beforeExecute` hook. Intended ONLY for isolated
+   * simulations and unit tests of the authorization rules. EmailOperationsPipeline refuses to use an
+   * executor with this enabled, so real pipeline runs can never execute without the durable start marker.
+   */
+  allowUnrecordedExecution?: boolean;
+}
+
 export class ActionExecutor {
+  readonly allowsUnrecordedExecution: boolean;
+
+  constructor(options: ActionExecutorOptions = {}) {
+    this.allowsUnrecordedExecution = options.allowUnrecordedExecution === true;
+  }
+
   /** Fake "sent" folder - holds drafts that were approved and "sent". */
   readonly simulatedOutbox: Array<{ to: string; subject: string; body: string }> = [];
   readonly reviewQueue: Array<{ emailId: string; reason: string }> = [];
   readonly labels: Array<{ emailId: string; label: string }> = [];
   private readonly ledger = new Map<string, LedgerEntry>();
-
   /** Called by the pipeline AFTER the policy gate produced a decision. */
   authorize(
     runId: string,
     email: Email,
     decision: PolicyDecision,
-    extras: { draftText?: string; recipient?: string; subject?: string; label?: string } = {},
+    extras: {
+      draftText?: string;
+      recipient?: string;
+      subject?: string;
+      label?: string;
+      beforeExecute?: () => void;
+    } = {},
   ): void {
+    if (!extras.beforeExecute && !this.allowsUnrecordedExecution) {
+      throw new Error(
+        'ActionExecutor.authorize requires a durable beforeExecute hook (this executor does not allow unrecorded execution).',
+      );
+    }
     this.ledger.set(runId, { email, decision, ...extras, approval: 'pending', consumed: false });
   }
 
@@ -69,6 +100,14 @@ export class ActionExecutor {
    */
   release(runId: string): void {
     this.ledger.delete(runId);
+  }
+
+  /**
+   * True once the one-shot authorization for this run has been consumed, i.e. the action boundary was
+   * crossed. Lets the pipeline tell "refused before running" from "may have run" after an agent error.
+   */
+  hasExecutionStarted(runId: string): boolean {
+    return this.ledger.get(runId)?.consumed === true;
   }
 
   /** The text that would be sent if approved (used for the approval preview). */
@@ -101,6 +140,16 @@ export class ActionExecutor {
       return refuse(`Approval required but status is "${entry.approval}".`);
     }
     if (verdict !== 'allow' && verdict !== 'require_approval') return refuse('Unknown policy verdict.');
+
+    // Fail closed: if the action boundary cannot be durably recorded, nothing runs and the
+    // authorization is NOT consumed (no side effect has happened, so a retry is still safe).
+    if (entry.beforeExecute) {
+      try {
+        entry.beforeExecute();
+      } catch (e) {
+        return refuse(`Could not record execution start; refusing to run: ${(e as Error).message}`);
+      }
+    }
 
     entry.consumed = true;
     try {

@@ -364,6 +364,7 @@ describe('Phase 2 Milestone 1 — Native HazelJS Gatekeeper Integration', () => 
     const backing = new SqliteMailOpsStore(':memory:');
     const failingStore: MailOpsStore = {
       claimProcessing: (input) => backing.claimProcessing(input),
+      markExecutionStarted: (k, r) => backing.markExecutionStarted(k, r),
       finishProcessing: (input) => backing.finishProcessing(input),
       getByIdempotencyKey: (key) => backing.getByIdempotencyKey(key),
       getByRunId: (runId) => backing.getByRunId(runId),

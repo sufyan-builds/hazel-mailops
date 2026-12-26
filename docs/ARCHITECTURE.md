@@ -60,6 +60,36 @@ flowchart TD
 - Direct human draft edits (`POST /api/drafts/:id/edit`) and AI revisions (`POST /api/drafts/:id/revise`) always create immutable new versions (`v1 -> v2 -> ...`), validate subject/body/CRLF/injection/secret patterns, reset `approved_version`, and require fresh human approval bound to `(versionNumber, contentHash, lockVersion)`.
 - SQLite triggers prevent modifying approved draft rows; `DRY_RUN=true`, `ALLOW_EXTERNAL_WRITES=false`, and hardcoded `allowEmailSending: false` block external writes at runtime (`src/config/runtime-config.ts`).
 
+### Action Execution Reliability (idempotency, retries, uncertain outcomes)
+
+Status legend: **Implemented**, **Tested** (automated tests in `tests/idempotency-reliability.test.ts` and `tests/persistence.test.ts`), **Deferred**, **Not supported**.
+
+**Local guarantees (Implemented, Tested).** Everything below concerns Hazel MailOps' own, simulated execution layer. Nothing here talks to an external provider.
+
+| Guarantee | Mechanism |
+|---|---|
+| One processing claim per idempotency key, even under concurrency or two connections to one database file | `processing_records.idempotency_key` primary key plus a `BEGIN IMMEDIATE` transaction in `claimProcessing` |
+| A key cannot be reused for different content | The claim compares the stored `content_hash` (SHA-256 of id, sender, subject, body); a mismatch is refused, audited as `idempotency_conflict`, and is never retryable, even with `allowRetry` |
+| An authorization runs at most once, only for the authorized action and run, and only after approval where required | `ActionExecutor` ledger: `consumed` flag set before the side effect, action match, verdict and approval checks, `release()` after the run |
+| A crash or timeout after the action started is never treated as a plain failure | `markExecutionStarted` records the boundary crossing in the same database just before the side effect (the executor refuses to run if it cannot be recorded). Recovery flags such records `outcome_uncertain`; so does an agent error after the authorization was consumed with no result |
+| An uncertain outcome is not silently retried | `allowRetry` alone is refused (`idempotency_conflict` with outcome `uncertain_outcome`); retry also needs `acknowledgeUncertainOutcome: true`, meaning a person has confirmed the earlier attempt did not take effect |
+| A crash before the action started stays retryable | No execution-start marker, so recovery marks it `interrupted` with `outcome_uncertain = 0` |
+| Existing databases upgrade in place | `ALTER TABLE ... ADD COLUMN` migration for `execution_started_at` and `outcome_uncertain` |
+
+The external-draft ledger (`src/drafts/external-draft-ledger.ts`) already used the same approach for Gmail draft sync (`sync_uncertain`, explicit reconcile). It was reviewed and left unchanged.
+
+**Limits.** These are local guarantees only; there is no exactly-once external delivery (Not supported, since no external action exists). Idempotency keys are `email:<message id>` and are not namespaced by account; the app is single-user and single-account, and the payload binding above turns a colliding id with different content into a refusal rather than a silent skip. The in-memory approval ledger does not survive a restart; after a restart an approval must be given again. Retry limits and automatic reconciliation are Deferred. A database upgraded from before this change has no start markers, so a legacy in-flight record recovers as retryable rather than uncertain (tested; cannot be reconstructed). The start marker is recorded just before the side effect, so a crash between the marker and the side effect is also treated as uncertain; this is deliberately conservative. `ActionExecutor.authorize()` throws unless it is given the durable `beforeExecute` hook, `EmailOperationsPipeline` refuses an executor built with `allowUnrecordedExecution` (reserved for isolated simulations such as the draft-bridge demo and unit tests of the authorization rules), and `markExecutionStarted` is required on every `MailOpsStore`, and the start hook is bound to each authorization, so a store that cannot record the boundary cannot be used to execute actions and a shared executor cannot run another run's hook.
+
+**Requirements for a future external action (for example sending email).** None of this exists today; `DRY_RUN=true`, `ALLOW_EXTERNAL_WRITES=false` and `allowEmailSending:false` still block all external writes. The boundary where it would plug in is `ActionExecutor.execute()`, behind the Gatekeeper and approval checks. A provider integration would need to:
+1. Derive a stable action identity from the approved action (the existing idempotency key plus the approved payload hash) and send it as the provider's idempotency key where the provider supports one.
+2. Persist the request and any response before and after the call, in the same database, so a restart can see what was attempted.
+3. Classify errors as safe to retry (the provider rejected the request before acting) or unknown (timeout, dropped connection, 5xx after send) and treat unknown as `outcome_uncertain`.
+4. Reconcile unknown outcomes against the provider (for example by searching for the message) before allowing `acknowledgeUncertainOutcome`.
+5. Where a provider has no idempotency support, say so explicitly, require human reconciliation for every unknown outcome, and never claim exactly-once delivery.
+
+### Retrieval Evaluation (`src/eval/`)
+A synthetic, version-controlled regression dataset scores related-email retrieval at thread level and message level (Recall@K, Precision@K, MRR, nDCG@K), with a baseline-regression check and a local failure-candidate review workflow. Read [RETRIEVAL_EVALUATION.md](RETRIEVAL_EVALUATION.md) for how to add scenarios and interpret results. Run it with `npm run eval:retrieval`.
+
 ---
 
 ## 4. Environment Variable Configuration
@@ -107,8 +137,9 @@ Copy [`.env.example`](../.env.example) to `.env` (gitignored) to customize local
 | `npm run demo:gmail` | Offline read-only Gmail normalization & paginated sync demo |
 | `npm run demo:drafts` | Offline local draft generation, revision, and approval demo |
 | `npm run demo:autonomous` | Separate HazelJS `@Autonomous` (`simulation: true`) demo |
+| `npm run eval:retrieval` | Thread- and message-level retrieval evaluation (`--update-baseline`, `--record-candidates`, `--json`) |
 | `npm run typecheck` | TypeScript strict type-checking (`tsc --noEmit`) |
-| `npm test` | Full offline Vitest suite (`304` tests across `17` test files) |
+| `npm test` | Full offline Vitest suite (`379` tests across `19` test files) |
 | `npm run build` | Production TypeScript compilation to `dist/` |
 | `npm audit` | Dependency vulnerability check |
 
@@ -120,6 +151,7 @@ Copy [`.env.example`](../.env.example) to `.env` (gitignored) to customize local
 hazel-mailops/
 ├── docs/
 │   ├── ARCHITECTURE.md        # Technical architecture, HazelJS integrations & env reference
+│   ├── RETRIEVAL_EVALUATION.md # Retrieval metrics, dataset rules and failure-review workflow
 │   └── screenshots/           # Synthetic Practice Mode screenshots
 ├── src/
 │   ├── agent/                 # HazelJS @Agent, @Tool, and deterministic PlannerLLM
@@ -131,7 +163,7 @@ hazel-mailops/
 │   ├── dashboard/             # Localhost HTTP server, DashboardService, CLI, and public/ ES modules
 │   ├── drafts/                # Draft lifecycle state machine, direct editing, validation, SQLite store
 │   ├── email/                 # Synthetic CLI sample emails
-│   ├── eval/                  # @hazeljs/eval deterministic Golden Evaluation Suite & RAG metrics
+│   ├── eval/                  # @hazeljs/eval Golden Suite plus message-level retrieval evaluation
 │   ├── execution/             # Single-use authorization ledger and simulated ActionExecutor
 │   ├── gmail/                 # Read-only Gmail provider, OAuth PKCE flow, DPAPI token store, MIME normalizer
 │   ├── persistence/           # Built-in node:sqlite store, snapshots, follow-ups, secret redaction
@@ -139,7 +171,7 @@ hazel-mailops/
 │   ├── policy/                # Deterministic policy gate, @hazeljs/agent-gatekeeper, injection scanner
 │   ├── triage/                # Deterministic rule-based triage & entity extractor
 │   └── ui/                    # Sanitized terminal report formatters
-├── tests/                     # 17 Vitest suites (304 unit, security, Gatekeeper & eval tests)
+├── tests/                     # 19 Vitest suites (379 unit, security, Gatekeeper, reliability & eval tests)
 ├── .env.example               # Placeholder-only environment configuration
 ├── SECURITY.md                # Security architecture, privacy boundaries & reporting policy
 ├── vitest.config.mts          # Offline test isolation config

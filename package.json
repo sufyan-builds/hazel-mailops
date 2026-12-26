@@ -34,7 +34,8 @@
     "demo:drafts": "tsx src/drafts/demo-drafts.ts",
     "demo:autonomous": "tsx src/autonomous/demo-autonomous.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "eval:retrieval": "tsx src/eval/retrieval-cli.ts"
   },
   "dependencies": {
     "@hazeljs/agent": "^2.0.16",

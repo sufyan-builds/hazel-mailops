@@ -128,7 +128,8 @@ async function main(): Promise<void> {
     const salesIntel = await draftService.intelligenceService.analyze(salesMsg, 'bridge-check');
     const salesTriage = mapIntelligenceToTriageRecommendation(salesMsg, salesIntel);
     if (salesTriage) {
-      const simExecutor = new ActionExecutor();
+      // Isolated simulation ledger: never wired to a pipeline, so it may opt out of the durable start marker.
+      const simExecutor = new ActionExecutor({ allowUnrecordedExecution: true });
       const bridge = verifyApprovedDraftForActionExecutor({
         bundle: approvedSales.bundle,
         sourceEmail: salesMsg,

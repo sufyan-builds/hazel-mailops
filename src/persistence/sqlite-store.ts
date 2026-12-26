@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS processing_records (
   error_message     TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
-  completed_at      TEXT
+  completed_at      TEXT,
+  execution_started_at TEXT,
+  outcome_uncertain INTEGER NOT NULL DEFAULT 0 CHECK (outcome_uncertain IN (0, 1))
 );
 
 CREATE INDEX IF NOT EXISTS idx_processing_records_status_updated
@@ -112,6 +114,8 @@ function rowToProcessingRecord(row: SqlRow): ProcessingRecord {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     completedAt: (row.completed_at as string | null) ?? null,
+    executionStartedAt: (row.execution_started_at as string | null) ?? null,
+    outcomeUncertain: Number(row.outcome_uncertain ?? 0) === 1,
   };
 }
 
@@ -196,11 +200,26 @@ export class SqliteMailOpsStore implements MailOpsStore {
         this.db.exec('PRAGMA synchronous = NORMAL;');
       }
       this.db.exec(SCHEMA_SQL);
+      this.migrateProcessingRecordsUncertaintyColumnsIfNeeded();
       this.migrateAuditEventsNullableKeyIfNeeded();
     } catch (e) {
       this.db.close();
       this.closed = true;
       throw e;
+    }
+  }
+
+  /** Adds the execution-boundary columns to databases created before outcome-uncertainty tracking. */
+  private migrateProcessingRecordsUncertaintyColumnsIfNeeded(): void {
+    const cols = this.db.prepare('PRAGMA table_info(processing_records)').all();
+    const names = new Set(cols.map((c) => String(c.name)));
+    if (!names.has('execution_started_at')) {
+      this.db.exec('ALTER TABLE processing_records ADD COLUMN execution_started_at TEXT;');
+    }
+    if (!names.has('outcome_uncertain')) {
+      this.db.exec(
+        'ALTER TABLE processing_records ADD COLUMN outcome_uncertain INTEGER NOT NULL DEFAULT 0 CHECK (outcome_uncertain IN (0, 1));',
+      );
     }
   }
 
@@ -375,7 +394,44 @@ export class SqliteMailOpsStore implements MailOpsStore {
       }
       const existing = rowToProcessingRecord(existingRow);
 
-      if (input.allowRetry && (existing.status === 'failed' || existing.status === 'interrupted')) {
+      // An idempotency key is bound to the payload that first claimed it. Reuse with different
+      // content is a conflict, never a duplicate or a retry (even with allowRetry).
+      if (existing.contentHash !== input.contentHash) {
+        const reason = `Idempotency key reused with different content (existing run ${existing.currentRunId}); refused.`;
+        this.insertAuditRow(
+          {
+            idempotencyKey: existing.idempotencyKey,
+            runId: input.runId,
+            emailId: existing.emailId,
+            attempt: existing.attemptCount,
+            eventType: 'idempotency_conflict',
+            outcome: 'payload_mismatch',
+            details: { existingRunId: existing.currentRunId, existingStatus: existing.status, reason },
+          },
+          now,
+        );
+        return { outcome: 'duplicate', record: existing, retryable: false, reason, conflict: 'payload_mismatch' };
+      }
+
+      const retryEligible = existing.status === 'failed' || existing.status === 'interrupted';
+      if (input.allowRetry && retryEligible && existing.outcomeUncertain && !input.acknowledgeUncertainOutcome) {
+        const reason = `Previous run ${existing.currentRunId} may already have executed and its outcome is unknown; retry refused until the outcome is reconciled and acknowledged (acknowledgeUncertainOutcome: true).`;
+        this.insertAuditRow(
+          {
+            idempotencyKey: existing.idempotencyKey,
+            runId: input.runId,
+            emailId: existing.emailId,
+            attempt: existing.attemptCount,
+            eventType: 'idempotency_conflict',
+            outcome: 'uncertain_outcome',
+            details: { existingRunId: existing.currentRunId, existingStatus: existing.status, reason },
+          },
+          now,
+        );
+        return { outcome: 'duplicate', record: existing, retryable: false, reason, conflict: 'uncertain_outcome' };
+      }
+
+      if (input.allowRetry && retryEligible) {
         const previousRunId = existing.currentRunId;
         const previousStatus = existing.status;
         const updated = this.db
@@ -386,11 +442,14 @@ export class SqliteMailOpsStore implements MailOpsStore {
                     attempt_count = attempt_count + 1,
                     error_message = NULL,
                     completed_at = NULL,
+                    execution_started_at = NULL,
+                    outcome_uncertain = 0,
                     updated_at = ?
               WHERE idempotency_key = ?
+                AND content_hash = ?
                 AND status IN ('failed', 'interrupted')`,
           )
-          .run(input.runId, now, input.idempotencyKey);
+          .run(input.runId, now, input.idempotencyKey, input.contentHash);
 
         if (Number(updated.changes) === 1) {
           const refreshedRow = this.db
@@ -410,6 +469,7 @@ export class SqliteMailOpsStore implements MailOpsStore {
                 previousRunId,
                 previousStatus,
                 attempt: record.attemptCount,
+                acknowledgedUncertainOutcome: existing.outcomeUncertain,
               },
             },
             now,
@@ -440,6 +500,26 @@ export class SqliteMailOpsStore implements MailOpsStore {
     });
   }
 
+  markExecutionStarted(idempotencyKey: string, runId: string): void {
+    this.inImmediateTransaction(() => {
+      const now = new Date().toISOString();
+      const res = this.db
+        .prepare(
+          `UPDATE processing_records
+              SET execution_started_at = ?, updated_at = ?
+            WHERE idempotency_key = ?
+              AND current_run_id = ?
+              AND status = 'processing'`,
+        )
+        .run(now, now, idempotencyKey, runId);
+      if (Number(res.changes) !== 1) {
+        throw new Error(
+          `Cannot mark execution started for key="${idempotencyKey}" run="${runId}": no matching in-flight record.`,
+        );
+      }
+    });
+  }
+
   finishProcessing(input: FinishProcessingInput): ProcessingRecord {
     return this.inImmediateTransaction(() => {
       const now = new Date().toISOString();
@@ -461,6 +541,7 @@ export class SqliteMailOpsStore implements MailOpsStore {
                   approval_status = ?,
                   execution_status = ?,
                   error_message = ?,
+                  outcome_uncertain = ?,
                   updated_at = ?,
                   completed_at = ?
             WHERE idempotency_key = ?
@@ -477,6 +558,7 @@ export class SqliteMailOpsStore implements MailOpsStore {
           input.approvalStatus ?? null,
           input.executionStatus ?? null,
           safeError,
+          input.outcomeUncertain === true ? 1 : 0,
           now,
           completedAt,
           input.idempotencyKey,
@@ -593,12 +675,16 @@ export class SqliteMailOpsStore implements MailOpsStore {
       const recoveredRecords: ProcessingRecord[] = [];
       for (const staleRow of staleRows) {
         const record = rowToProcessingRecord(staleRow);
-        const recoveryMsg = 'Processing interrupted before completion; recovered as retryable.';
+        const startedExecution = record.executionStartedAt !== null;
+        const recoveryMsg = startedExecution
+          ? 'Processing interrupted after the action boundary was crossed; outcome is uncertain and retry requires explicit acknowledgement.'
+          : 'Processing interrupted before completion; recovered as retryable.';
         const res = this.db
           .prepare(
             `UPDATE processing_records
                 SET status = 'interrupted',
                     error_message = ?,
+                    outcome_uncertain = CASE WHEN execution_started_at IS NOT NULL THEN 1 ELSE 0 END,
                     updated_at = ?
               WHERE idempotency_key = ?
                 AND status = 'processing'`,
@@ -623,6 +709,7 @@ export class SqliteMailOpsStore implements MailOpsStore {
                 details: {
                   previousStatus: 'processing',
                   staleAfterMs,
+                  outcomeUncertain: startedExecution,
                   reason: recoveryMsg,
                 },
               },

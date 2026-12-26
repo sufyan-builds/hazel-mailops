@@ -642,6 +642,7 @@ describe('End-to-end AI pipeline integration — approvals, idempotency, audit, 
     try {
       const failBeforeAi: MailOpsStore = {
         claimProcessing: (i) => backing.claimProcessing(i),
+        markExecutionStarted: (k, r) => backing.markExecutionStarted(k, r),
         finishProcessing: (i) => backing.finishProcessing(i),
         getByIdempotencyKey: (k) => backing.getByIdempotencyKey(k),
         getByRunId: (r) => backing.getByRunId(r),

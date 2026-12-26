@@ -1108,7 +1108,7 @@ describe('Phase 5 — End-to-end Gmail -> AI -> Draft -> Approval & HazelJS Poli
       const intel = await draftService.intelligenceService.analyze(meetingMsg, 'triage-1');
       const triage = mapIntelligenceToTriageRecommendation(meetingMsg, intel);
       expect(triage).not.toBeNull();
-      const executor = new ActionExecutor();
+      const executor = new ActionExecutor({ allowUnrecordedExecution: true });
       const unapprovedBridge = verifyApprovedDraftForActionExecutor({
         bundle: gen.bundle,
         sourceEmail: meetingMsg,

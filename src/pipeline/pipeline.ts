@@ -90,6 +90,11 @@ export interface ProcessOptions {
   idempotencyKey?: string;
   /** Allow reclaiming a previously `failed` or `interrupted` record. Default false. */
   allowRetry?: boolean;
+  /**
+   * Required (together with `allowRetry`) to retry a record whose previous outcome is uncertain.
+   * Only set this after confirming the earlier attempt did not take effect.
+   */
+  acknowledgeUncertainOutcome?: boolean;
 }
 
 export interface PipelineOptions {
@@ -186,6 +191,11 @@ export class EmailOperationsPipeline {
   constructor(opts: PipelineOptions) {
     this.triage = opts.triage ?? new RuleBasedTriage();
     this.approval = opts.approval;
+    if (opts.executor?.allowsUnrecordedExecution) {
+      throw new Error(
+        'EmailOperationsPipeline requires an ActionExecutor that enforces the durable execution-start marker; allowUnrecordedExecution executors are simulation/test only.',
+      );
+    }
     this.executor = opts.executor ?? new ActionExecutor();
     this.intelligence =
       opts.intelligence ??
@@ -390,6 +400,7 @@ export class EmailOperationsPipeline {
         subjectRedacted: redactSensitiveText(email.subject, 160),
         contentHash: computeContentHash(email),
         allowRetry: opts?.allowRetry === true,
+        acknowledgeUncertainOutcome: opts?.acknowledgeUncertainOutcome === true,
       });
     } catch (e) {
       const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
@@ -835,6 +846,9 @@ export class EmailOperationsPipeline {
     this.executor.authorize(runId, email, effective, {
       draftText: effective.action === 'draft_reply' ? triage?.draftResponse : undefined,
       label: triage?.category,
+      // Durably record the moment the action boundary is crossed, so crash recovery can tell
+      // "never started" (safe to retry) from "may have executed" (outcome uncertain).
+      beforeExecute: () => this.store.markExecutionStarted(idempotencyKey, runId),
     });
     const injectionScan = scanForInjection(email.subject, email.body, email.from);
     this.runs.set(runId, {
@@ -860,18 +874,44 @@ export class EmailOperationsPipeline {
       }
 
       const run = this.runs.get(runId)!;
+      // The one-shot authorization was consumed (the action boundary was crossed) but no result was
+      // recorded: the side effect may or may not have happened. Never report this as a plain retryable failure.
+      const outcomeUncertain =
+        this.executor.getResult(runId) === undefined && this.executor.hasExecutionStarted(runId);
       const execution: ExecutionResult =
         this.executor.getResult(runId) ??
-        (agentError
-          ? { status: 'failed', simulated: true, detail: `Agent run failed safely: ${agentError}` }
-          : {
-              status: 'not_executed',
+        (outcomeUncertain
+          ? {
+              status: 'failed',
               simulated: true,
-              detail:
-                effective.verdict === 'require_approval'
-                  ? `Not executed: approval ${run.status}.`
-                  : 'Agent finished without executing an action.',
-            });
+              detail: `Outcome UNCERTAIN: the action started but no result was recorded; it will not be retried automatically${agentError ? `: ${agentError}` : '.'}`,
+            }
+          : agentError
+            ? { status: 'failed', simulated: true, detail: `Agent run failed safely: ${agentError}` }
+            : {
+                status: 'not_executed',
+                simulated: true,
+                detail:
+                  effective.verdict === 'require_approval'
+                    ? `Not executed: approval ${run.status}.`
+                    : 'Agent finished without executing an action.',
+              });
+
+      if (outcomeUncertain) {
+        try {
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'execution_outcome_uncertain',
+            outcome: 'uncertain',
+            details: { action: effective.action, detail: redactSensitiveText(agentError ?? '', 160) },
+          });
+        } catch {
+          /* the uncertain flag below is still persisted by finishProcessing */
+        }
+      }
 
       const finalStatus: Exclude<ProcessingStatus, 'processing' | 'interrupted'> =
         execution.status === 'simulated_executed'
@@ -923,6 +963,7 @@ export class EmailOperationsPipeline {
           approvalStatus: run.status,
           executionStatus: execution.status,
           errorMessage: finalStatus === 'failed' ? execution.detail : null,
+          outcomeUncertain,
         });
       } catch (e) {
         const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);

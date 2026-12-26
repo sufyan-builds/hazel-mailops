@@ -25,12 +25,15 @@ import { retrieveRelatedEmailContext } from '../context/related-context';
 import { MOCK_GMAIL_MESSAGES } from '../gmail/fixtures';
 import { normalizeGmailMessage } from '../gmail/normalizer';
 import { SqliteMailOpsStore } from '../persistence/sqlite-store';
+import { loadBaseline, runRetrievalSuite, type RetrievalSuiteReport } from './retrieval-eval';
 import { EmailOperationsPipeline } from '../pipeline/pipeline';
 import type { Email } from '../types';
 
 export interface MailOpsEvalSummary {
   golden: EvalRunResult;
   retrieval: RagRetrievalEvalResult;
+  /** Thread-level and message-level retrieval suite over the synthetic regression dataset. */
+  retrievalSuite: RetrievalSuiteReport;
   poisonedHistoryExcluded: boolean;
   duplicateSkipped: boolean;
   passed: boolean;
@@ -340,16 +343,20 @@ export async function runMailOpsGoldenEval(opts: { printCiReport?: boolean } = {
     reportEvalForCi(golden, { exitOnFail: false });
   }
 
+  const retrievalSuite = runRetrievalSuite({ baseline: loadBaseline() }) // throws if the baseline is missing or invalid;
+
   const passed =
     golden.passed &&
     retrieval.recallAtK === 1 &&
     retrieval.mrr === 1 &&
     poisonedHistoryExcluded &&
-    duplicateSkipped;
+    duplicateSkipped &&
+    retrievalSuite.passed;
 
   return {
     golden,
     retrieval,
+    retrievalSuite,
     poisonedHistoryExcluded,
     duplicateSkipped,
     passed,

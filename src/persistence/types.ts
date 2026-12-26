@@ -57,6 +57,13 @@ export interface ProcessingRecord {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  /** When the pipeline recorded that the action boundary was crossed for the current run (null = never reached). */
+  executionStartedAt: string | null;
+  /**
+   * True when the run may have performed its side effect but the outcome was not durably recorded
+   * (crash/restart or agent error after the action started). Such a record is never silently retried.
+   */
+  outcomeUncertain: boolean;
 }
 
 export interface ClaimProcessingInput {
@@ -68,6 +75,11 @@ export interface ClaimProcessingInput {
   contentHash: string;
   /** When true, a previously `failed` or `interrupted` record may be atomically reclaimed. */
   allowRetry?: boolean;
+  /**
+   * Explicitly acknowledges that a previous run's outcome is uncertain (it may already have executed).
+   * Required, in addition to `allowRetry`, to reclaim a record flagged `outcomeUncertain`.
+   */
+  acknowledgeUncertainOutcome?: boolean;
 }
 
 export type ClaimProcessingResult =
@@ -82,6 +94,12 @@ export type ClaimProcessingResult =
       record: ProcessingRecord;
       retryable: boolean;
       reason: string;
+      /**
+       * Present when the duplicate was refused for a stronger reason than "already handled":
+       *  - `payload_mismatch`: the key was reused with different content (never retryable);
+       *  - `uncertain_outcome`: the previous outcome is unknown and was not acknowledged.
+       */
+      conflict?: 'payload_mismatch' | 'uncertain_outcome';
     };
 
 export interface FinishProcessingInput {
@@ -96,12 +114,16 @@ export interface FinishProcessingInput {
   approvalStatus?: ApprovalStatus | null;
   executionStatus?: ExecutionStatus | null;
   errorMessage?: string | null;
+  /** Mark that the action may have executed but its outcome could not be confirmed. */
+  outcomeUncertain?: boolean;
 }
 
 export type AuditEventType =
   | 'processing_started'
   | 'retry_started'
   | 'duplicate_detected'
+  | 'idempotency_conflict'
+  | 'execution_outcome_uncertain'
   | 'gmail_sync_started'
   | 'gmail_page_fetched'
   | 'gmail_message_normalized'
@@ -217,6 +239,12 @@ export interface RecoveryResult {
 export interface MailOpsStore {
   /** Atomically claim an idempotency key for processing, or report a duplicate. */
   claimProcessing(input: ClaimProcessingInput): ClaimProcessingResult;
+
+  /**
+   * Durably records that the action boundary is about to be crossed for this run. Throws (fail closed)
+   * if the run does not hold the in-flight claim. Required: a store that cannot record it must not be used to execute actions. Used to tell "never started" from "may have run" on recovery.
+   */
+  markExecutionStarted(idempotencyKey: string, runId: string): void;
 
   /** Transition an active `processing` record to its final outcome. */
   finishProcessing(input: FinishProcessingInput): ProcessingRecord;

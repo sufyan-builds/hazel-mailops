@@ -899,7 +899,7 @@ describe('Phase 7B-0 Track F — Atomic External-Draft Ledger & ActionExecutor I
     expect(formatReplySubject('Q4 roadmap')).toBe('Re: Q4 roadmap');
 
     // verifyApprovedDraftForActionExecutor passes exact approved recipient & subject (no Re: Re:)
-    const executor = new ActionExecutor();
+    const executor = new ActionExecutor({ allowUnrecordedExecution: true });
     const triage: TriageResult = {
       category: 'customer_inquiry',
       urgency: 'medium',
@@ -929,7 +929,7 @@ describe('Phase 7B-0 Track F — Atomic External-Draft Ledger & ActionExecutor I
     expect(executor.simulatedOutbox[0].subject).not.toMatch(/^Re:\s*Re:/i);
 
     // Invalid CRLF recipient is refused safely
-    const ex2 = new ActionExecutor();
+    const ex2 = new ActionExecutor({ allowUnrecordedExecution: true });
     ex2.authorize(
       'run-bad-rcpt',
       sampleEmail,

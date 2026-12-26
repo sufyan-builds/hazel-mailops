@@ -538,6 +538,7 @@ describe('End-to-End Gmail -> AI -> Policy -> SQLite Pipeline Integration & Secu
     const backing = trackStore(new SqliteMailOpsStore(':memory:'));
     const failingStore: MailOpsStore = {
       claimProcessing: (i) => backing.claimProcessing(i),
+      markExecutionStarted: (k, r) => backing.markExecutionStarted(k, r),
       finishProcessing: (i) => backing.finishProcessing(i),
       getByIdempotencyKey: (k) => backing.getByIdempotencyKey(k),
       getByRunId: (r) => backing.getByRunId(r),

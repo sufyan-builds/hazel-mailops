@@ -41,7 +41,7 @@ describe('approval timeout', () => {
 
 describe('executor: tool arguments cannot override authorized payload', () => {
   it('uses ledger draft text and recipient, never caller-supplied data', () => {
-    const ex = new ActionExecutor();
+    const ex = new ActionExecutor({ allowUnrecordedExecution: true });
     ex.authorize('r1', email, needsApproval, { draftText: 'AUTHORIZED TEXT' });
     ex.recordApproval('r1', 'approved');
     // execute() accepts only (runId, action): there is no channel for other payload data.
@@ -54,7 +54,7 @@ describe('executor: tool arguments cannot override authorized payload', () => {
   });
 
   it('refuses after release() (ledger entry gone)', () => {
-    const ex = new ActionExecutor();
+    const ex = new ActionExecutor({ allowUnrecordedExecution: true });
     ex.authorize('r2', email, { verdict: 'allow', action: 'categorize', reasons: [] });
     ex.release('r2');
     expect(ex.execute('r2', 'categorize').status).toBe('refused');
