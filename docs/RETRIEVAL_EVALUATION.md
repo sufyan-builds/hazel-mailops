@@ -92,6 +92,10 @@ Failure categories: `wrong_message_retrieved`, `relevant_message_missed`, `outda
 
 The retriever in `src/context/related-context.ts` chunks bodies (600 chars, 150 overlap, up to 36k chars), scores chunks with BM25, and then applies evidence gates: at least one body term must match, a distinct-term gate blocks generic overlap, same-thread messages need lexical evidence (thread membership alone is only a +10% tie-breaker), at most 2 results per thread, and a relative cutoff of 0.4 of the top score. When nothing clears the gates it abstains. A later message supersedes an earlier one only with an explicit update cue ("moved to", "new price", "rescheduled", ...) plus topical overlap. Messages with injection signals are excluded. Each hit carries a confidence label and matched terms.
 
+## Phase 6 hold-out scenarios (21, never tuned against)
+
+`src/eval/retrieval-holdout-dataset.ts` (rr-101..121) was authored without reading the retriever's cue lists and is evaluated separately so the committed baseline above is untouched: `npm run eval:retrieval -- --holdout`. Result (K=3): thread Recall 0.895, message Recall 0.895, Precision 0.804, MRR 0.868, nDCG 0.865, 18 of 21 met, 0 security leaks; the legacy retriever scores message Recall 0.289. Three recorded gaps, deliberately not fixed: rr-103 ("pushed back" is not an update cue), rr-106 (no synonym handling, "bill" vs "invoices"), rr-117 (the user's own promise missed). Do not tune the retriever against this set; write new scenarios for any fix. The tuned 1.000 figures below are not an estimate of real-world accuracy.
+
 ## Results (K=3, 28 synthetic scenarios)
 
 | Metric | Legacy retriever (6ceaaf9) | Current retriever |

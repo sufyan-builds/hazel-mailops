@@ -1,7 +1,7 @@
 /**
  * Deterministic, source-cited fact extraction from untrusted email text.
  *
- * Extracts only what is literally written: amounts, calendar dates, weekdays, identifiers and a few
+ * Extracts only what is literally written: amounts (including percentages and amounts written in words), calendar dates, times of day, weekdays, identifiers and a few
  * claim shapes (payment status, attachment, availability, promise). Nothing is inferred or invented, and
  * every fact keeps the message id, timestamp and the sentence it came from, so a reviewer can verify it.
  *
@@ -15,6 +15,7 @@ export type FactKind =
   | 'amount'
   | 'date'
   | 'weekday'
+  | 'time'
   | 'identifier'
   | 'payment_status'
   | 'attachment'
@@ -57,6 +58,47 @@ function validDay(month: string, day: number): boolean {
   return day >= 1 && day <= 31 && !(month === '02' && day > 29);
 }
 
+const NUMBER_WORDS: Readonly<Record<string, number>> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+const NUMBER_WORD_RE = `(?:${[...Object.keys(NUMBER_WORDS), 'hundred', 'thousand', 'million'].join('|')})`;
+
+/** "one thousand two hundred and fifty" -> "1250". Returns null for anything that is not a well-formed number. */
+function wordsToNumber(phrase: string): string | null {
+  const tokens = phrase.toLowerCase().split(/[\s-]+/).filter((t) => t && t !== 'and');
+  if (tokens.length === 0) return null;
+  let total = 0;
+  let current = 0;
+  for (const t of tokens) {
+    if (t in NUMBER_WORDS) current += NUMBER_WORDS[t];
+    else if (t === 'hundred') current = (current || 1) * 100;
+    else if (t === 'thousand') {
+      total += (current || 1) * 1000;
+      current = 0;
+    } else if (t === 'million') {
+      total += (current || 1) * 1_000_000;
+      current = 0;
+    } else return null;
+  }
+  const value = total + current;
+  return Number.isSafeInteger(value) ? String(value) : null;
+}
+
+/** "3pm" / "3:30 PM" / "15:00" -> "15:00" (24-hour). Returns null for impossible times. */
+function timeKey(hourRaw: string, minuteRaw: string | undefined, meridiem: string | undefined): string | null {
+  let hour = Number(hourRaw);
+  const minute = minuteRaw === undefined ? 0 : Number(minuteRaw);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || minute > 59) return null;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return null;
+    const pm = meridiem.toLowerCase() === 'pm';
+    hour = hour % 12 + (pm ? 12 : 0);
+  } else if (hour > 23) return null;
+  return `${pad2(hour)}:${pad2(minute)}`;
+}
+
 function normalizeAmount(raw: string): string {
   const n = raw.replace(/,/g, '');
   return n.includes('.') ? n.replace(/\.?0+$/, '') : n;
@@ -72,6 +114,25 @@ interface Matcher {
 }
 
 const MATCHERS: Matcher[] = [
+  {
+    // Percentages ("12%", "30 percent"). Kept as amounts, with a "%" suffix so 12% never equals 12.
+    kind: 'amount',
+    re: /(?<![\d,.])(\d{1,3}(?:\.\d{1,2})?)\s?(?:%|percent\b)/gi,
+    key: (m) => `${normalizeAmount(m[1])}%`,
+  },
+  {
+    // Amounts written in words ("five hundred dollars", "twenty-five euros"). The run is bounded to 12 words so a long
+    // run of number words cannot make matching quadratic.
+    kind: 'amount',
+    re: new RegExp(`\\b(${NUMBER_WORD_RE}(?:[\\s-]+(?:and[\\s-]+)?${NUMBER_WORD_RE}){0,11})\\s+(?:dollars?|euros?|pounds?|USD|EUR|GBP)\\b`, 'gi'),
+    key: (m) => wordsToNumber(m[1]),
+  },
+  {
+    // Times of day: "3pm", "3:30 PM", "15:00".
+    kind: 'time',
+    re: /(?<![\d:.])(?:(\d{1,2}):(\d{2})(?!\d|:\d)\s?(am|pm)?|(\d{1,2})\s?(am|pm))\b/gi,
+    key: (m) => (m[1] !== undefined ? timeKey(m[1], m[2], m[3]) : timeKey(m[4], undefined, m[5])),
+  },
   {
     kind: 'amount',
     re: /(?:[$€£]\s?|\b(?:USD|EUR|GBP)\s?)(?<![\d,.])(\d[\d,]{0,14}(?:\.\d{1,2})?)\b/gi,
@@ -132,13 +193,13 @@ const MATCHERS: Matcher[] = [
   },
   {
     kind: 'payment_status',
-    re: /\b(?:(?:payment|invoice)(?:\s+#?[A-Za-z]{0,4}-?\d{3,})?\s+(?:has\s+been\s+|was\s+|is\s+)?(?:received|paid|settled|processed|cleared)|(?:we|i)(?:'ve|\s+have)\s+received\s+(?:your\s+)?payment|paid\s+in\s+full)\b/gi,
+    re: /\b(?:(?:payment|invoice)(?:\s+(?:for\s+)?(?:invoice\s+)?#?[A-Za-z]{0,4}-?\d{3,})?\s+(?:has\s+been\s+|was\s+|is\s+)?(?:received|paid|settled|processed|cleared)|(?:we|i)(?:'ve|\s+have)\s+received\s+(?:your\s+)?payment|paid\s+in\s+full)\b/gi,
     key: () => 'paid',
   },
   {
     // The opposite claim, so that "paid" and "not paid" statements about the same invoice can be seen to conflict.
     kind: 'payment_status',
-    re: /\b(?:(?:payment|invoice)(?:\s+#?[A-Za-z]{0,4}-?\d{3,})?\s+(?:has\s+)?(?:not\s+(?:yet\s+)?(?:been\s+)?(?:received|paid|settled|processed|cleared)|is\s+(?:still\s+)?(?:unpaid|outstanding|overdue|past\s+due))|(?:we|i)\s+(?:have\s+)?(?:not|haven't)\s+(?:yet\s+)?received\s+(?:your\s+)?payment|(?:we|i)(?:'ve|\s+have)\s+not\s+received|no\s+payment\s+(?:has\s+been\s+)?received)\b/gi,
+    re: /\b(?:(?:payment|invoice)(?:\s+(?:for\s+)?(?:invoice\s+)?#?[A-Za-z]{0,4}-?\d{3,})?\s+(?:has\s+)?(?:not\s+(?:yet\s+)?(?:been\s+)?(?:received|paid|settled|processed|cleared)|is\s+(?:still\s+)?(?:unpaid|outstanding|overdue|past\s+due))|(?:we|i)\s+(?:have\s+)?(?:not|haven't)\s+(?:yet\s+)?received\s+(?:your\s+)?payment|(?:we|i)(?:'ve|\s+have)\s+not\s+received|no\s+payment\s+(?:has\s+been\s+)?received)\b/gi,
     key: () => 'unpaid',
   },
   {
@@ -159,10 +220,10 @@ const MATCHERS: Matcher[] = [
 ];
 
 /** Words that belong to the value itself (digits, month names, currency codes) and say nothing about the topic. */
-const VALUE_WORDS = /^(?:jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|usd|eur|gbp|dollar|euro|pound|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/;
+const VALUE_WORDS = /^(?:am|pm|jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|usd|eur|gbp|dollar|euro|pound|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/;
 
 function factOwnTerms(kind: FactKind, matched: string): Set<string> {
-  const own = tokenizeForBm25(matched).filter((t) => /\d/.test(t) || ((kind === 'date' || kind === 'amount' || kind === 'weekday') && VALUE_WORDS.test(t)));
+  const own = tokenizeForBm25(matched).filter((t) => /\d/.test(t) || ((kind === 'date' || kind === 'amount' || kind === 'weekday' || kind === 'time') && VALUE_WORDS.test(t)));
   return new Set(own);
 }
 

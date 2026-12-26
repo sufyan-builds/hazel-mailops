@@ -58,7 +58,7 @@ export interface EvidenceReport {
   conflicts: Contradiction[];
 }
 
-const BLOCKING_KINDS: ReadonlySet<FactKind> = new Set(['amount', 'date', 'identifier', 'payment_status']);
+const BLOCKING_KINDS: ReadonlySet<FactKind> = new Set(['amount', 'date', 'time', 'identifier', 'payment_status']);
 
 function citeOf(f: ExtractedFact): Citation {
   return { messageId: f.messageId, receivedAt: f.receivedAt, quote: f.sentence };
@@ -69,6 +69,7 @@ function describe(kind: FactKind, text: string): string {
     amount: 'amount',
     date: 'date',
     weekday: 'weekday',
+    time: 'time',
     identifier: 'reference number',
     payment_status: 'payment status',
     attachment: 'attachment',
@@ -133,6 +134,36 @@ function supersededMap(sources: ReadonlyArray<EvidenceSource>): Map<string, stri
     })),
   );
   return new Map(links.map((l) => [l.supersededId, l.supersededById]));
+}
+
+const ATTRIBUTABLE_KINDS: ReadonlySet<FactKind> = new Set(['amount', 'date', 'time']);
+
+/**
+ * Reference numbers named in one sentence ("INV-4001", "PO 7002"), as comparison keys.
+ */
+function referenceKeys(sentence: string): Set<string> {
+  return new Set(
+    extractFacts({ messageId: 'sentence', receivedAt: null, text: sentence })
+      .filter((f) => f.kind === 'identifier')
+      .map((f) => f.value),
+  );
+}
+
+/**
+ * A value can exist in the mailbox and still be about something else. When the draft ties a value to a reference
+ * ("invoice INV-4001 totals 2,200") and EVERY supporting source sentence ties that same value to different
+ * references only, the value is borrowed from another transaction. A supporting sentence that names no reference,
+ * or that shares one with the draft, is not evidence of misattribution, so nothing is blocked in that case.
+ */
+function misattributedTo(draftFact: ExtractedFact, support: ReadonlyArray<ExtractedFact>): ExtractedFact[] {
+  if (!ATTRIBUTABLE_KINDS.has(draftFact.kind) || support.length === 0) return [];
+  const draftRefs = referenceKeys(draftFact.sentence);
+  if (draftRefs.size === 0) return [];
+  const elsewhere = support.filter((f) => {
+    const refs = referenceKeys(f.sentence);
+    return refs.size > 0 && ![...refs].some((r) => draftRefs.has(r));
+  });
+  return elsewhere.length === support.length ? elsewhere : [];
 }
 
 /** Compares every extractable claim in a draft with the evidence. Pure and deterministic. */
@@ -211,6 +242,18 @@ export function checkDraftEvidence(
     if (fact.kind === 'payment_status') {
       // Only a message that is not the customer's own assertion can support a statement about what we received.
       const proof = sourceFacts.filter((f) => f.kind === 'payment_status' && f.value === fact.value && roleOf.get(f.messageId) !== 'incoming');
+      // The opposite statement about the same transaction, from a message that is not the customer's own assertion.
+      const opposing = proof.length > 0
+        ? []
+        : sourceFacts.filter(
+            (f) => f.kind === 'payment_status' && f.value !== fact.value && roleOf.get(f.messageId) !== 'incoming' && sameSubject(fact, f),
+          );
+      if (opposing.length > 0) {
+        const note = `An earlier message states the opposite about the same payment: "${opposing[0].sentence}" (${opposing[0].messageId}). Confirm the real payment state before sending.`;
+        claims.push({ kind: fact.kind, text: fact.text, value: fact.value, status: 'contradicted', citations: opposing.slice(0, 2).map(citeOf), note });
+        blocking.push(`Contradicted ${label}: ${note}`);
+        continue;
+      }
       const status: ClaimStatus = proof.length > 0 ? 'supported' : 'unsupported';
       claims.push({
         kind: fact.kind,
@@ -227,6 +270,13 @@ export function checkDraftEvidence(
     const same = sourceFacts.filter((f) => f.kind === fact.kind && f.value === fact.value);
     if (same.length > 0) {
       const current = same.filter((f) => !superseded.has(f.messageId));
+      const borrowed = misattributedTo(fact, current);
+      if (borrowed.length > 0) {
+        const note = `This value appears in the mailbox, but only about a different reference (${borrowed.slice(0, 2).map((f) => `"${f.sentence}" (${f.messageId})`).join('; ')}), not the one this sentence names. Check it is the right transaction.`;
+        claims.push({ kind: fact.kind, text: fact.text, value: fact.value, status: 'contradicted', citations: borrowed.slice(0, 3).map(citeOf), note });
+        blocking.push(`Wrong reference for ${label}: ${note}`);
+        continue;
+      }
       if (current.length > 0) {
         claims.push({ kind: fact.kind, text: fact.text, value: fact.value, status: 'supported', citations: current.slice(0, 3).map(citeOf), note: 'Found in a cited source message.' });
       } else {
@@ -366,7 +416,7 @@ const NEEDS: Need[] = [
   {
     name: 'price',
     ask: /\b(how\s+much|price|pricing|cost|quote|rate|fee)\b/i,
-    answered: (_h, facts, askTerms) => facts.some((f) => f.kind === 'amount' && f.topicTerms.some((t) => askTerms.has(t))),
+    answered: (_h, facts, askTerms) => facts.some((f) => f.kind === 'amount' && !f.value.endsWith('%') && f.topicTerms.some((t) => askTerms.has(t))),
     message: 'The sender asks about a price, but no verified price on this topic was found in the mailbox.',
   },
   {

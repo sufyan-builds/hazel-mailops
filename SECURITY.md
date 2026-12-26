@@ -53,6 +53,9 @@ Hazel MailOps is an **experimental, single-user localhost application** designed
 
 - **Single-user local trust boundary:** Anyone with access to your OS user account can read `.env`, `credentials.json`, `.data/mailops.sqlite`, or invoke DPAPI as your Windows user. Do not run Hazel MailOps on shared or untrusted machines, and never expose port `4173` to a public network.
 - **Heuristic prompt-injection scanning:** Pattern-based screening (`src/policy/injection.ts`) flags known injection markers as defense-in-depth, not a complete guarantee against novel adversarial emails. Always read the original email before acting.
+- **Draft evidence check is a safety net, not a guarantee (Phase 6):** on a first set of unseen cases it missed an amount attached to the wrong invoice, an "unpaid" claim contradicting a payment confirmation, percentages, times and amounts in words (46% block recall); these were addressed in milestone 2 (93% on a second sealed set), but negated payment sentences and other phrasings can still slip through. Every draft still needs human approval and nothing can be sent. See `docs/PHASE_6_PRODUCTION_READINESS.md`.
+- **Backups are unencrypted and never pruned automatically.** Backups are written via a `.partial` file and renamed only after verification; new SQLite files are owner-only on POSIX (Windows relies on the user profile ACL).
+- **Unauthenticated local dashboard:** any process running as your OS user can call it; feedback and approval names are self-typed.
 - **Local audit log:** SQLite `audit_events` is append-only through the application API, not cryptographically tamper-proof against local filesystem edits.
 
 ---

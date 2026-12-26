@@ -188,9 +188,10 @@ export class SqliteMailOpsStore implements MailOpsStore {
     if (dbPath !== ':memory:') {
       const parentDir = path.dirname(dbPath);
       if (parentDir && parentDir !== '.') {
-        fs.mkdirSync(parentDir, { recursive: true });
+        fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
       }
     }
+    const existedBefore = dbPath !== ':memory:' && fs.existsSync(dbPath);
     this.db = new DatabaseSync(dbPath);
     try {
       this.db.exec('PRAGMA busy_timeout = 5000;');
@@ -202,6 +203,14 @@ export class SqliteMailOpsStore implements MailOpsStore {
       this.db.exec(SCHEMA_SQL);
       this.migrateProcessingRecordsUncertaintyColumnsIfNeeded();
       this.migrateAuditEventsNullableKeyIfNeeded();
+      if (dbPath !== ':memory:' && !existedBefore) {
+        try {
+          // Mailbox excerpts live here: owner-only on POSIX. On Windows chmod is a no-op and the profile ACL applies.
+          fs.chmodSync(dbPath, 0o600);
+        } catch {
+          /* advisory on some filesystems */
+        }
+      }
     } catch (e) {
       this.db.close();
       this.closed = true;

@@ -9,6 +9,9 @@
  *   --legacy            informational only: score the pre-upgrade retriever (6ceaaf9) for before/after
  *                       comparison. Never writes a baseline and always exits 0.
  *
+ *   --holdout           evaluate the separate Phase 6 hold-out scenarios (rr-101..). They have no committed
+ *                       baseline and must never be tuned against; combine with --legacy to compare.
+ *
  * Exit code is non-zero when the suite fails (a scenario expected to pass fails, a security-excluded
  * message leaks, the dataset is malformed, or a metric regressed against the committed baseline), and
  * 2 when the baseline is missing or invalid (use --update-baseline to create it deliberately).
@@ -16,6 +19,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { RETRIEVAL_SCENARIOS } from './retrieval-dataset';
+import { HOLDOUT_RETRIEVAL_SCENARIOS } from './retrieval-holdout-dataset';
 import { legacyRetrieveRelatedEmailContext } from './retrieval-legacy';
 import { candidateFromResult, listCandidates, recordCandidate } from './retrieval-candidates';
 import {
@@ -27,15 +31,30 @@ import {
 } from './retrieval-eval';
 
 function main(argv: string[]): number {
+  const holdout = argv.includes('--holdout');
+  if (holdout && (argv.includes('--update-baseline') || argv.includes('--record-candidates'))) {
+    console.error('ERROR: --holdout is evaluation-only; it cannot write a baseline or candidates');
+    return 2;
+  }
   if (argv.includes('--legacy')) {
     if (argv.includes('--update-baseline')) {
       console.error('ERROR: --legacy is informational and cannot be combined with --update-baseline');
       return 2;
     }
-    const legacy = runRetrievalSuite({ retriever: legacyRetrieveRelatedEmailContext, allowNoBaseline: true });
+    const legacy = runRetrievalSuite({
+      retriever: legacyRetrieveRelatedEmailContext,
+      allowNoBaseline: true,
+      ...(holdout ? { scenarios: HOLDOUT_RETRIEVAL_SCENARIOS } : {}),
+    });
     console.log('LEGACY RETRIEVER (checkpoint 6ceaaf9), informational only');
     console.log(argv.includes('--json') ? JSON.stringify(legacy, null, 2) : formatRetrievalReport(legacy));
     return 0;
+  }
+  if (holdout) {
+    const report = runRetrievalSuite({ scenarios: HOLDOUT_RETRIEVAL_SCENARIOS, allowNoBaseline: true });
+    console.log('HOLD-OUT SCENARIOS (Phase 6, never tuned against; no baseline)');
+    console.log(argv.includes('--json') ? JSON.stringify(report, null, 2) : formatRetrievalReport(report));
+    return report.passed ? 0 : 1;
   }
   const updating = argv.includes('--update-baseline');
   const flagAt = argv.indexOf('--baseline');
