@@ -130,7 +130,7 @@ Hazel MailOps is intentionally transparent about what it is today:
 - **No Gmail draft write-back and no email sending:** Approved replies stay on your computer until you copy and send them manually.
 - **Local SQLite persistence:** Snapshots, follow-ups, drafts, and activity logs are stored locally in `.data/mailops.sqlite`.
 - **Rule-based intelligence:** commitment and follow-up detection are pattern-based and will miss things and occasionally misread. Treat the briefing as a prompt to look, not a substitute for reading.
-- **Not production-ready:** no real-mailbox accuracy study has been done yet (see [docs/VALIDATION_PLAN.md](docs/VALIDATION_PLAN.md)).
+- **Not production-ready:** Phase 6 verdict is *ready for limited private use*. No real-mailbox or live-Gmail validation and no GitHub Actions run have happened yet, and the draft evidence check is a safety net, not a guarantee: it blocked 46% of unsafe drafts in a first unseen set and, after Milestone 2 fixes, 93% (14 of 15) in a second sealed set, with a known gap for negated payment sentences such as "No payment has been received". See [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) and [docs/VALIDATION_PLAN.md](docs/VALIDATION_PLAN.md).
 - **Heuristic suspicious-content screening:** Built-in prompt-injection checks provide defense-in-depth, not a guarantee — always read the original email before acting.
 
 ---

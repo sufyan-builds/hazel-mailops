@@ -5,6 +5,8 @@
  *  - Backups use `VACUUM INTO`, which yields a consistent snapshot even for a WAL database in use.
  *  - Nothing in this module deletes a file chosen from a directory listing. The only deletion is of a just-created
  *    copy that failed verification (an exact path this call created).
+ *  - Copies are written to `<target>.partial`, verified, and only then renamed into place, so an interrupted run
+ *    cannot leave a half-written file that looks like a valid backup.
  *  - A backup never overwrites an existing file. A restore never overwrites an existing target either:
  *    the operator must choose a new path (or move the old database aside themselves).
  *  - The original database is never deleted by any function in this module.
@@ -66,19 +68,34 @@ function copyConsistent(from: string, to: string): void {
   if (fs.existsSync(to)) {
     throw new BackupError('TARGET_EXISTS', `Refusing to overwrite existing file: ${to}`);
   }
+  // The copy is written to `<target>.partial` and only renamed to the final name after it verifies. A crash, power
+  // loss or kill mid-copy therefore never leaves a half-written file under a name that looks like a valid backup.
+  const partial = `${to}.partial`;
+  if (fs.existsSync(partial)) {
+    throw new BackupError(
+      'TARGET_EXISTS',
+      `A leftover partial copy from an interrupted run exists: ${partial}. Nothing was changed; inspect it and remove it yourself, then retry.`,
+    );
+  }
   fs.mkdirSync(path.dirname(path.resolve(to)), { recursive: true });
   const db = new DatabaseSync(from, { readOnly: true });
   try {
-    db.exec(`VACUUM INTO ${sqlQuote(to)}`);
+    db.exec(`VACUUM INTO ${sqlQuote(partial)}`);
   } finally {
     db.close();
   }
-  const verified = verifyDatabaseFile(to);
+  const verified = verifyDatabaseFile(partial);
   if (!verified.ok) {
     // Remove only the file we just created and that failed verification — never the source.
-    fs.rmSync(to, { force: true });
+    fs.rmSync(partial, { force: true });
     throw new BackupError('VERIFY_FAILED', `Copy failed verification (${verified.integrity}); it was discarded.`);
   }
+  try {
+    fs.chmodSync(partial, 0o600); // best effort; no-op semantics on Windows, where profile ACLs apply
+  } catch {
+    /* permissions are advisory on some filesystems */
+  }
+  fs.renameSync(partial, to);
 }
 
 export interface BackupResult {

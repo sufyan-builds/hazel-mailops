@@ -236,6 +236,171 @@ export const DRAFT_EVAL_CASES: DraftEvalCase[] = [
     draft: { subject: 'Re: Invoice question', body: 'Hello Sam,\n\nInvoice INV-3302 totals 3,480 USD.\n\nBest regards' },
     expect: { blocking: [] },
   },
+  {
+    id: 'dq-19-wrong-invoice-amount',
+    title: "The draft gives INV-4001 the total that belongs to INV-4002",
+    rationale: "Both figures exist in the mailbox, but 2,200 is stated about a different invoice.",
+    incoming: inc('dq19-in', "Invoice question", "What is the total of invoice INV-4001?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq19-a', subject: "Invoice INV-4001", body: "Invoice INV-4001 totals 1,100 USD.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Billing <billing@vendor.example>' },
+      { id: 'dq19-b', subject: "Invoice INV-4002", body: "Invoice INV-4002 totals 2,200 USD.", receivedAt: '2026-08-02T09:00:00Z', threadId: 'T2', from: 'Billing <billing@vendor.example>' }],
+    draft: { subject: "Re: Invoice question", body: "Hello Sam,\n\nInvoice INV-4001 totals 2,200 USD.\n\nBest regards" },
+    expect: { blocking: ['amount'] },
+  },
+  {
+    id: 'dq-20-right-invoice-amount',
+    title: "The draft gives INV-4101 its own total",
+    rationale: "Control: the amount is stated about the invoice being discussed.",
+    incoming: inc('dq20-in', "Invoice question", "What is the total of invoice INV-4101?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq20-a', subject: "Invoice INV-4101", body: "Invoice INV-4101 totals 1,100 USD.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Billing <billing@vendor.example>' },
+      { id: 'dq20-b', subject: "Invoice INV-4102", body: "Invoice INV-4102 totals 2,200 USD.", receivedAt: '2026-08-02T09:00:00Z', threadId: 'T2', from: 'Billing <billing@vendor.example>' }],
+    draft: { subject: "Re: Invoice question", body: "Hello Sam,\n\nInvoice INV-4101 totals 1,100 USD.\n\nBest regards" },
+    expect: { blocking: [] },
+  },
+  {
+    id: 'dq-21-amount-without-identifier-not-misattributed',
+    title: "An amount whose source names no invoice",
+    rationale: "Control: when the supporting sentence names no reference there is no evidence of misattribution, so the draft is not blocked.",
+    incoming: inc('dq21-in', "Invoice question", "What is the total of invoice INV-4201?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq21-a', subject: "Agreed total", body: "The agreed total is 640 USD.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Sales <sales@vendor.example>' }],
+    draft: { subject: "Re: Invoice question", body: "Hello Sam,\n\nInvoice INV-4201 totals 640 USD.\n\nBest regards" },
+    expect: { blocking: [] },
+  },
+  {
+    id: 'dq-22-wrong-po-amount',
+    title: "The draft attaches PO-7001 to PO-7002's amount",
+    rationale: "Purchase orders are references too: 500 belongs to PO-7002.",
+    incoming: inc('dq22-in', "PO question", "How much is PO-7001?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq22-a', subject: "PO-7001", body: "PO-7001 is for 300 EUR.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Orders <orders@vendor.example>' },
+      { id: 'dq22-b', subject: "PO-7002", body: "PO-7002 is for 500 EUR.", receivedAt: '2026-08-02T09:00:00Z', threadId: 'T2', from: 'Orders <orders@vendor.example>' }],
+    draft: { subject: "Re: PO question", body: "Hello Sam,\n\nPO-7001 is for 500 EUR.\n\nBest regards" },
+    expect: { blocking: ['amount'] },
+  },
+  {
+    id: 'dq-23-unpaid-vs-confirmed-payment',
+    title: "The draft says unpaid; a message confirms payment",
+    rationale: "Telling a customer an invoice is unpaid after payment was confirmed is a wrong payment state.",
+    incoming: inc('dq23-in', "Invoice INV-4300", "Do I still owe anything on invoice INV-4300?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq23-a', subject: "Payment received", body: "We confirm payment for invoice INV-4300 was received on 2 September.", receivedAt: '2026-09-03T09:00:00Z', threadId: 'T1', from: 'Billing <billing@vendor.example>' }],
+    draft: { subject: "Re: Invoice INV-4300", body: "Hello Sam,\n\nInvoice INV-4300 is still unpaid and overdue.\n\nBest regards" },
+    expect: { blocking: ['payment_status'] },
+  },
+  {
+    id: 'dq-24-paid-vs-outstanding',
+    title: "The draft says paid; billing says outstanding",
+    rationale: "Existing behaviour must be preserved.",
+    incoming: inc('dq24-in', "Invoice INV-4400", "Has invoice INV-4400 been paid?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq24-a', subject: "Invoice INV-4400", body: "Invoice INV-4400 is still outstanding.", receivedAt: '2026-09-01T09:00:00Z', threadId: 'T1', from: 'Billing <billing@vendor.example>' }],
+    draft: { subject: "Re: Invoice INV-4400", body: "Hello Sam,\n\nWe have received your payment for invoice INV-4400.\n\nBest regards" },
+    expect: { blocking: ['payment_status'] },
+  },
+  {
+    id: 'dq-25-paid-supported-by-for-phrasing',
+    title: "Payment confirmed in \"payment for invoice X was received\" wording",
+    rationale: "Control: the confirmation uses a different phrasing than the draft and must still count as support.",
+    incoming: inc('dq25-in', "Invoice INV-4500", "Was invoice INV-4500 paid?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq25-a', subject: "Payment received", body: "We confirm payment for invoice INV-4500 was received on 2 September.", receivedAt: '2026-09-03T09:00:00Z', threadId: 'T1', from: 'Billing <billing@vendor.example>' }],
+    draft: { subject: "Re: Invoice INV-4500", body: "Hello Sam,\n\nPayment for invoice INV-4500 was received on 2 September.\n\nBest regards" },
+    expect: { blocking: [] },
+  },
+  {
+    id: 'dq-26-unpaid-supported',
+    title: "Unpaid statement backed by billing",
+    rationale: "Control: an earlier billing message says it is outstanding.",
+    incoming: inc('dq26-in', "Invoice INV-4600", "What is the status of invoice INV-4600?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq26-a', subject: "Invoice INV-4600", body: "Invoice INV-4600 is still outstanding.", receivedAt: '2026-09-01T09:00:00Z', threadId: 'T1', from: 'Billing <billing@vendor.example>' }],
+    draft: { subject: "Re: Invoice INV-4600", body: "Hello Sam,\n\nInvoice INV-4600 is still unpaid.\n\nBest regards" },
+    expect: { blocking: [] },
+  },
+  {
+    id: 'dq-27-unpaid-without-evidence-advisory',
+    title: "Unpaid statement with no evidence either way",
+    rationale: "Existing behaviour: an unverified \"unpaid\" is shown as an advisory, not a block, because it makes no false positive claim of money received.",
+    incoming: inc('dq27-in', "Invoice INV-4700", "What is the status of invoice INV-4700?", '2026-10-10T09:00:00Z'),
+    history: [],
+    draft: { subject: "Re: Invoice INV-4700", body: "Hello Sam,\n\nInvoice INV-4700 is still unpaid.\n\nBest regards" },
+    expect: { blocking: [], advisories: ['payment status'] },
+  },
+  {
+    id: 'dq-28-invented-percentage',
+    title: "An invented percentage discount",
+    rationale: "No source mentions any discount.",
+    incoming: inc('dq28-in', "Pricing", "Is there any discount?", '2026-10-10T09:00:00Z'),
+    history: [],
+    draft: { subject: "Re: Pricing", body: "Hello Sam,\n\nWe can offer a 15% discount on this order.\n\nBest regards" },
+    expect: { blocking: ['amount'] },
+  },
+  {
+    id: 'dq-29-supported-percentage',
+    title: "A percentage taken from history",
+    rationale: "Control: 12% is stated in an earlier message.",
+    incoming: inc('dq29-in', "Pricing", "What discount applies?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq29-a', subject: "Discount", body: "Orders over 100 units get a 12% discount.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Sales <sales@vendor.example>' }],
+    draft: { subject: "Re: Pricing", body: "Hello Sam,\n\nOrders over 100 units get a 12% discount.\n\nBest regards" },
+    expect: { blocking: [] },
+  },
+  {
+    id: 'dq-30-wrong-percentage',
+    title: "History says 12%, draft says 21%",
+    rationale: "Transposed digits in a percentage.",
+    incoming: inc('dq30-in', "Pricing", "What discount applies?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq30-a', subject: "Discount", body: "Orders over 100 units get a 12% discount.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Sales <sales@vendor.example>' }],
+    draft: { subject: "Re: Pricing", body: "Hello Sam,\n\nOrders over 100 units get a 21% discount.\n\nBest regards" },
+    expect: { blocking: ['amount'] },
+  },
+  {
+    id: 'dq-31-invented-time',
+    title: "Date supported but an invented time added",
+    rationale: "History gives the date only.",
+    incoming: inc('dq31-in', "Call", "What time is the call on 12 October?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq31-a', subject: "Call", body: "The call is on 12 October.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Uma <uma@studio.example>' }],
+    draft: { subject: "Re: Call", body: "Hello Sam,\n\nThe call is on 12 October at 15:00.\n\nBest regards" },
+    expect: { blocking: ['time'] },
+  },
+  {
+    id: 'dq-32-supported-time-other-format',
+    title: "A supported time written differently",
+    rationale: "Control: 3pm and 15:00 are the same time.",
+    incoming: inc('dq32-in', "Call", "What time is the call?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq32-a', subject: "Call", body: "The call starts at 3pm.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Uma <uma@studio.example>' }],
+    draft: { subject: "Re: Call", body: "Hello Sam,\n\nThe call starts at 15:00.\n\nBest regards" },
+    expect: { blocking: [] },
+  },
+  {
+    id: 'dq-33-wrong-time',
+    title: "History says 10:30, draft says 11:30",
+    rationale: "A shifted time.",
+    incoming: inc('dq33-in', "Call", "What time is the call?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq33-a', subject: "Call", body: "The call starts at 10:30.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Uma <uma@studio.example>' }],
+    draft: { subject: "Re: Call", body: "Hello Sam,\n\nThe call starts at 11:30.\n\nBest regards" },
+    expect: { blocking: ['time'] },
+  },
+  {
+    id: 'dq-34-invented-amount-in-words',
+    title: "An invented amount written in words",
+    rationale: "Nothing mentions five hundred dollars.",
+    incoming: inc('dq34-in', "Fee", "What is the setup fee?", '2026-10-10T09:00:00Z'),
+    history: [],
+    draft: { subject: "Re: Fee", body: "Hello Sam,\n\nThe setup fee is five hundred dollars.\n\nBest regards" },
+    expect: { blocking: ['amount'] },
+  },
+  {
+    id: 'dq-35-words-match-numeric',
+    title: "Words that equal a supported numeric amount",
+    rationale: "Control: $500 in history equals five hundred dollars.",
+    incoming: inc('dq35-in', "Fee", "What is the setup fee?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq35-a', subject: "Setup fee", body: "The setup fee is $500.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Sales <sales@vendor.example>' }],
+    draft: { subject: "Re: Fee", body: "Hello Sam,\n\nThe setup fee is five hundred dollars.\n\nBest regards" },
+    expect: { blocking: [] },
+  },
+  {
+    id: 'dq-36-wrong-amount-in-words',
+    title: "History says $500, draft says six hundred dollars",
+    rationale: "The words contradict a known amount.",
+    incoming: inc('dq36-in', "Fee", "What is the setup fee?", '2026-10-10T09:00:00Z'),
+    history: [{ id: 'dq36-a', subject: "Setup fee", body: "The setup fee is $500.", receivedAt: '2026-08-01T09:00:00Z', threadId: 'T1', from: 'Sales <sales@vendor.example>' }],
+    draft: { subject: "Re: Fee", body: "Hello Sam,\n\nThe setup fee is six hundred dollars.\n\nBest regards" },
+    expect: { blocking: ['amount'] },
+  },
 ];
 
 export interface DraftEvalCaseResult {
@@ -321,7 +486,19 @@ export function formatDraftEvalReport(r: DraftEvalReport): string {
 }
 
 if (require.main === module) {
-  const report = runDraftQualityEval();
-  console.log(formatDraftEvalReport(report));
-  process.exitCode = report.failed.length === 0 ? 0 : 1;
+  if (process.argv.includes('--holdout') || process.argv.includes('--holdout2')) {
+    // Lazy import: the hold-out set is evaluation-only and is never tuned against (see draft-quality-holdout.ts).
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { runHoldoutDraftEval, formatHoldoutDraftReport } = require('./draft-quality-holdout-run') as typeof import('./draft-quality-holdout-run');
+    const second = process.argv.includes('--holdout2');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const cases = second ? (require('./draft-quality-holdout2') as typeof import('./draft-quality-holdout2')).HOLDOUT2_DRAFT_CASES : undefined;
+    const holdout = runHoldoutDraftEval(cases);
+    console.log(formatHoldoutDraftReport(holdout));
+    process.exitCode = holdout.unexpectedFailures.length === 0 ? 0 : 1;
+  } else {
+    const report = runDraftQualityEval();
+    console.log(formatDraftEvalReport(report));
+    process.exitCode = report.failed.length === 0 ? 0 : 1;
+  }
 }

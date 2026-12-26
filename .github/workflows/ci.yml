@@ -1,26 +1,48 @@
 name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Read-only token. No repository or third-party secrets are used anywhere.
 permissions:
   contents: read
+
+# Cancel superseded runs on the same ref (PR pushes); never cancel a run on main.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   verify:
+    name: verify (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
-        node: ['22.13', '24']
+        # package.json engines: ^22.13.0 || ^24.0.0 || >=26.0.0
+        # node:sqlite is required (unflagged from 22.13), so 22.13.0 is the floor.
+        node: ['22.13.0', '24', '26']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # Third-party actions are pinned to immutable commit SHAs; the comment names the tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - run: node --version
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
       - run: npm run eval:retrieval
       - run: npm run eval:drafts
-      # No secrets are used: the suite runs on mock providers and synthetic data only.
+      - run: npm run demo
+      - run: npm run demo:intelligence
+      - run: git diff --exit-code
+      # The suite runs on mock providers and synthetic data only.
