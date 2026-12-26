@@ -68,6 +68,7 @@ export const DASHBOARD_GOVERNED_TOOLS = [
   'approve_local_draft',
   'reject_local_draft',
   'update_followup_status',
+  'record_feedback',
 ] as const;
 
 export type DashboardGovernedToolName = (typeof DASHBOARD_GOVERNED_TOOLS)[number];
@@ -404,6 +405,29 @@ export function buildMailOpsGatekeeperPolicies(
             payload.actor === undefined ||
             (typeof payload.actor === 'string' && isValidHumanActor(payload.actor));
           return validStatus && validMsg && validActor;
+        },
+      },
+    },
+    {
+      id: 'mailops-allow-dashboard-feedback',
+      version: '1.0.0',
+      priority: 63,
+      match: {
+        agents: [DASHBOARD_AGENT_ID],
+        tools: ['record_feedback'],
+      },
+      rules: {
+        allowWhen: ({ context, input }) => {
+          const meta = readMeta(context);
+          const payload = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+          return (
+            meta.target === 'local_only' &&
+            runtimeConfig.allowEmailSending === false &&
+            typeof payload.actor === 'string' &&
+            isValidHumanActor(payload.actor) &&
+            typeof payload.targetId === 'string' &&
+            payload.targetId.length > 0
+          );
         },
       },
     },

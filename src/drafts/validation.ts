@@ -15,7 +15,18 @@ import { z } from 'zod';
 import { redactSensitiveText } from '../persistence/redact';
 import { scanForInjection } from '../policy/injection';
 import type { Email } from '../types';
-import type { DraftGenerationRequest, ValidatedDraftCandidate } from './types';
+import {
+  buildEvidenceSources,
+  checkDraftEvidence,
+  detectMissingInformation,
+  type EvidenceContextMessage,
+  type EvidenceReport,
+} from './evidence';
+import { DRAFT_TONES, type DraftGenerationRequest, type DraftTone, type ValidatedDraftCandidate } from './types';
+
+export function isDraftTone(value: unknown): value is DraftTone {
+  return typeof value === 'string' && (DRAFT_TONES as readonly string[]).includes(value);
+}
 
 export const DRAFT_GENERATION_SYSTEM_INSTRUCTIONS =
   'You are an email drafting assistant for Hazel MailOps. ' +
@@ -114,6 +125,8 @@ export function computeDraftContentHash(recipient: string, subject: string, body
 
 export interface DraftValidationResult {
   ok: boolean;
+  /** Claim-by-claim comparison of the draft with the evidence (absent when the schema itself was invalid). */
+  evidence?: EvidenceReport;
   candidate?: ValidatedDraftCandidate;
   normalizedRecipient?: string;
   errors: string[];
@@ -123,10 +136,14 @@ export interface DraftValidationResult {
 /**
  * Validates an untrusted AI draft candidate strictly against schema, recipient safety,
  * injection/secret checks, and unsupported-claim guards. Never throws.
+ *
+ * `context` is the same-thread / retrieved history the provider was shown. It is used only as EVIDENCE for
+ * checking claims in the draft, never as instructions.
  */
 export function validateDraftCandidate(
   raw: unknown,
   sourceEmail: Email,
+  context: ReadonlyArray<EvidenceContextMessage> = [],
 ): DraftValidationResult {
   const errors: string[] = [];
   const securityWarnings: string[] = [];
@@ -198,10 +215,26 @@ export function validateDraftCandidate(
     }
   }
 
+  // 6. Evidence grounding: every specific claim must be traceable to the incoming email or cited history.
+  const sources = buildEvidenceSources(sourceEmail, context);
+  const evidence = checkDraftEvidence(candidate, sources);
+  for (const issue of evidence.blocking) {
+    errors.push(issue);
+    securityWarnings.push('unsupported-claim:evidence');
+  }
+  const conflictNotes = evidence.conflicts
+    .filter((c) => c.resolution === 'unresolved')
+    .map((c) => `Sources disagree (${c.kind}): "${c.current.text}" in ${c.current.messageId} versus "${c.other.text}" in ${c.other.messageId}. Neither is assumed correct.`);
+  const notes = [...evidence.advisories, ...conflictNotes, ...detectMissingInformation(sources)]
+    .map((n) => n.slice(0, 240))
+    .filter((n) => !candidate.missingInformation.includes(n));
+  const mergedMissing = [...candidate.missingInformation, ...notes].slice(0, 10);
+
   if (errors.length > 0) {
     return {
       ok: false,
-      candidate,
+      evidence,
+      candidate: { ...candidate, missingInformation: mergedMissing },
       normalizedRecipient: candidateAddr ?? undefined,
       errors,
       securityWarnings,
@@ -210,8 +243,10 @@ export function validateDraftCandidate(
 
   return {
     ok: true,
+    evidence,
     candidate: {
       ...candidate,
+      missingInformation: mergedMissing,
       recipient: candidateAddr!,
     },
     normalizedRecipient: candidateAddr!,
@@ -243,6 +278,7 @@ export function buildDraftGenerationRequest(params: {
   intelligence: DraftGenerationRequest['intelligence'];
   maxBodyChars?: number;
   revision?: DraftGenerationRequest['revision'];
+  tone?: DraftTone;
 }): DraftGenerationRequest {
   const maxBody = params.maxBodyChars && params.maxBodyChars > 0 ? Math.floor(params.maxBodyChars) : 4_000;
   return {
@@ -263,6 +299,7 @@ export function buildDraftGenerationRequest(params: {
       receivedAt: m.receivedAt ?? null,
     })),
     intelligence: params.intelligence,
+    ...(params.tone ? { tone: params.tone } : {}),
     ...(params.revision ? { revision: params.revision } : {}),
   };
 }

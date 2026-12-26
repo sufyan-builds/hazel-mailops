@@ -7,6 +7,8 @@ import type { AiProviderStatusSummary } from '../ai/provider-factory';
 import type { AiProviderMode, EmailIntelligenceOutcome } from '../ai/types';
 import type { ExtractedEmailSignals, FollowUpCategory } from '../context/email-intelligence-extractor';
 import type { RelatedContextSnippet } from '../context/related-context';
+import { DRAFT_TONES } from '../drafts/types';
+import { FEEDBACK_KINDS } from '../persistence/feedback-store';
 import type { ExternalDraftStatusSummary } from '../drafts/external-draft-ledger';
 import type {
   DraftBundle,
@@ -33,6 +35,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 export const GenerateDraftPayloadSchema = z
   .object({
     messageId: z.string().trim().regex(SAFE_ID_RE, 'Invalid messageId format.'),
+    tone: z.enum(DRAFT_TONES).optional(),
   })
   .strict();
 
@@ -80,6 +83,17 @@ export const UpdateFollowUpPayloadSchema = z
     status: z.enum(['open', 'completed', 'dismissed']),
     actor: z.string().trim().min(2).max(80).optional(),
     note: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
+export const FeedbackPayloadSchema = z
+  .object({
+    kind: z.enum(FEEDBACK_KINDS),
+    targetId: z.string().trim().regex(/^[A-Za-z0-9._:#-]{1,160}$/, 'Invalid targetId.'),
+    original: z.string().trim().max(300).optional(),
+    corrected: z.string().trim().min(1).max(300),
+    note: z.string().trim().max(400).optional(),
+    actor: z.string().trim().min(2).max(80),
   })
   .strict();
 

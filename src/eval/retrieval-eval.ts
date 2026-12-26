@@ -6,7 +6,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
-import { retrieveRelatedEmailContext } from '../context/related-context';
+import { retrieveRelatedEmailContext, type RelatedContextSnippet } from '../context/related-context';
+import type { NormalizedGmailMessage } from '../gmail/types';
 import { scanForInjection } from '../policy/injection';
 import {
   RETRIEVAL_SCENARIOS,
@@ -264,13 +265,20 @@ export function validateRetrievalDataset(scenarios: readonly RetrievalScenario[]
 // Scoring
 // ---------------------------------------------------------------------------------------------
 
-export function evaluateScenario(s: RetrievalScenario): ScenarioResult {
+/** Anything that maps (target, candidates, options) to ranked snippets; the production retriever by default. */
+export type Retriever = (
+  target: NormalizedGmailMessage,
+  candidates: ReadonlyArray<NormalizedGmailMessage>,
+  opts: { maxResults: number },
+) => Array<Pick<RelatedContextSnippet, 'messageId' | 'threadId' | 'relevanceScore' | 'matchType'>>;
+
+export function evaluateScenario(s: RetrievalScenario, retrieve: Retriever = retrieveRelatedEmailContext): ScenarioResult {
   const k = s.k ?? DEFAULT_K;
   const target = toNormalizedMessage(s.target);
   const corpus = s.corpus.map(toNormalizedMessage);
   const threadOf = new Map(s.corpus.map((c) => [c.id, c.threadId]));
 
-  const snippets = retrieveRelatedEmailContext(target, corpus, { maxResults: k });
+  const snippets = retrieve(target, corpus, { maxResults: k });
   const retrieved: RankedHit[] = snippets.map((r, i) => ({
     messageId: r.messageId,
     threadId: r.threadId,
@@ -418,11 +426,13 @@ export function runRetrievalSuite(
     baseline?: RetrievalBaseline;
     /** Explicit opt-in used only when creating a baseline: without a baseline the suite cannot pass. */
     allowNoBaseline?: boolean;
+    /** Evaluate another retriever (e.g. the legacy reference). Defaults to the production retriever. */
+    retriever?: Retriever;
   } = {},
 ): RetrievalSuiteReport {
   const scenarios = opts.scenarios ?? RETRIEVAL_SCENARIOS;
   const datasetIssues = validateRetrievalDataset(scenarios);
-  const results = scenarios.map(evaluateScenario);
+  const results = scenarios.map((s) => evaluateScenario(s, opts.retriever));
   const byId = new Map(scenarios.map((s) => [s.id, s]));
 
   const failedScenarios = results.filter((r) => !r.met && byId.get(r.id)!.expectation === 'pass').map((r) => r.id);

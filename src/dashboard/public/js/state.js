@@ -19,6 +19,7 @@ export const VALID_VIEWS = new Set([
   'followups',
   'drafts',
   'intelligence',
+  'briefing',
   'activity',
   'security',
   'settings',

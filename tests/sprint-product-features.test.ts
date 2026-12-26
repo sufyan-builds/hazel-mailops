@@ -94,8 +94,15 @@ describe('Final Sprint — Grounded Email Signals, @hazeljs/rag Context, Follow-
       maxResults: 3,
     });
     expect(hits.length).toBeGreaterThanOrEqual(2);
-    expect(hits[0].messageId).toBe('gmail-msg-work-01');
-    expect(hits[0].matchType).toBe('same_thread');
+    // INTENTIONAL change from 6ceaaf9 (which listed the same-thread message first by construction): ranking is now by
+    // lexical evidence. The question asks about "security review sign-off"; the earlier checklist message matches 8 query
+    // terms and the same-thread status update 7, so the checklist ranks first. The same-thread message must still be
+    // returned, within the top two. Tie-break and no-evidence behaviour are pinned in tests/related-context.test.ts
+    // ("ranking policy").
+    expect(hits.slice(0, 2).map((h) => h.messageId).sort()).toEqual(['gmail-msg-work-01', 'gmail-msg-work-earlier']);
+    expect(hits.find((h) => h.messageId === 'gmail-msg-work-01')?.matchType).toBe('same_thread');
+    expect(hits[0].messageId).toBe('gmail-msg-work-earlier');
+    expect(hits[0].matchedTerms!).toBeGreaterThan(hits[1].matchedTerms!);
     expect(hits.some((h) => h.messageId === 'gmail-msg-work-earlier' && h.matchType === 'related_history')).toBe(true);
     // Indirect prompt-injection defense: poisoned historical message MUST be excluded
     expect(hits.some((h) => h.messageId === 'gmail-msg-poisoned-old')).toBe(false);

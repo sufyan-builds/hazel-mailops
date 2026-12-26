@@ -75,6 +75,24 @@ const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
   },
 ];
 
+/** 13-19 digits, optionally grouped by single spaces or hyphens. Only Luhn-valid matches are redacted. */
+const CARD_NUMBER_RE = /\b(?:\d[ -]?){12,18}\d\b/g;
+
+function passesLuhn(digits: string): boolean {
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let d = digits.charCodeAt(i) - 48;
+    if (dbl) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
 const EMAIL_IN_TEXT_RE = /\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g;
 
 const SENSITIVE_KEY_RE =
@@ -134,6 +152,10 @@ export function redactSensitiveText(text: string, maxLen = DEFAULT_MAX_TEXT_LEN)
   for (const { re, replacement } of SECRET_PATTERNS) {
     out = out.replace(re, replacement);
   }
+  out = out.replace(CARD_NUMBER_RE, (m) => {
+    const digits = m.replace(/[ -]/g, '');
+    return digits.length >= 13 && digits.length <= 19 && passesLuhn(digits) ? '[REDACTED_CARD]' : m;
+  });
   out = out.replace(EMAIL_IN_TEXT_RE, (_m, local: string, domain: string) => {
     const prefix = local.slice(0, 1);
     return `${prefix}***@${domain.toLowerCase()}`;

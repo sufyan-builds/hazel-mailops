@@ -26,6 +26,7 @@ import {
   EmailIntelligenceService,
   mapIntelligenceToTriageRecommendation,
 } from '../ai/intelligence-service';
+import { MeteredEmailIntelligenceProvider, type AiMetricsSummary } from '../ai/metered-provider';
 import { createAiProviderFromConfig, describeAiProviderStatus } from '../ai/provider-factory';
 import type {
   EmailIntelligenceConfig,
@@ -44,6 +45,7 @@ import {
 } from '../drafts/external-draft-ledger';
 import {
   DraftWorkflowError,
+  type DraftTone,
   type DraftDecisionHistoryEntry,
   type DraftStatus,
   type DraftThreadContextMessage,
@@ -93,6 +95,18 @@ import {
   type MailOpsGatekeeperBundle,
 } from '../policy/hazel-gatekeeper';
 import { scanForInjection } from '../policy/injection';
+import { buildDailyBriefing, inferSelfAddresses, type DailyBriefing } from '../inbox/attention';
+import { extractCommitments, type Commitment, type CommitmentAdjuster, type InboxMessage } from '../inbox/commitments';
+import { answerMailboxQuestion, type MailboxAnswer } from '../inbox/mailbox-search';
+import { buildThreadTimeline, type TimelineEntry } from '../inbox/timeline';
+import {
+  applyCommitmentCorrections,
+  FeedbackError,
+  SqliteFeedbackStore,
+  summarizeFeedback,
+  type FeedbackRecord,
+  type FeedbackSuggestion,
+} from '../persistence/feedback-store';
 import { evaluateAction } from '../policy/policy-gate';
 import type {
   AuditLogScope,
@@ -255,10 +269,13 @@ export class DashboardService {
   readonly store: SqliteMailOpsStore;
   readonly snapshotStore: SqliteMailboxSnapshotStore;
   readonly followUpStore: SqliteFollowUpStore;
+  readonly feedbackStore: SqliteFeedbackStore;
   readonly externalDraftLedger: SqliteExternalDraftLedger;
   readonly pipeline: EmailOperationsPipeline;
   readonly mailbox: GmailMailboxService;
   readonly aiProvider: EmailIntelligenceProvider;
+  /** Wraps `aiProvider` to record latency/outcome only (no prompts, bodies or keys). */
+  private readonly meteredAi: MeteredEmailIntelligenceProvider;
   readonly intelligence: EmailIntelligenceService;
   readonly draftService: EmailDraftingService;
   readonly runtimeConfig: RuntimeSafetyConfig;
@@ -287,10 +304,12 @@ export class DashboardService {
 
     this.snapshotStore = new SqliteMailboxSnapshotStore(this.store);
     this.followUpStore = new SqliteFollowUpStore(this.store);
+    this.feedbackStore = new SqliteFeedbackStore(this.store);
     this.externalDraftLedger = new SqliteExternalDraftLedger(this.store);
 
     this.aiProvider = opts.aiProvider ?? createAiProviderFromConfig(this.runtimeConfig);
-    this.intelligence = new EmailIntelligenceService(this.aiProvider, {
+    this.meteredAi = new MeteredEmailIntelligenceProvider(this.aiProvider);
+    this.intelligence = new EmailIntelligenceService(this.meteredAi, {
       timeoutMs: this.runtimeConfig.aiTimeoutMs,
       reviewConfidenceThreshold: this.runtimeConfig.aiReviewConfidenceThreshold,
       highConfidenceThreshold: this.runtimeConfig.aiHighConfidenceThreshold,
@@ -345,7 +364,7 @@ export class DashboardService {
 
     this.draftService = new EmailDraftingService({
       store: this.store,
-      aiProvider: this.aiProvider,
+      aiProvider: this.meteredAi,
       intelligenceService: this.intelligence,
       draftTimeoutMs: this.runtimeConfig.aiTimeoutMs,
     });
@@ -1496,6 +1515,82 @@ export class DashboardService {
     };
   }
 
+  /** Locally cached messages as plain inputs for the inbox-intelligence rules. Never calls Gmail or a model. */
+  private async loadInboxIntelligenceInput(): Promise<{ accountKey: string; messages: InboxMessage[]; selfAddresses: string[]; adjustCommitments: CommitmentAdjuster }> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const messages: InboxMessage[] = this.snapshotStore.listMessages(500, accountKey).map((m) => ({
+      id: m.id,
+      threadId: m.threadId || m.id,
+      from: m.from,
+      to: m.to,
+      subject: m.subject,
+      body: m.body,
+      receivedAt: m.receivedAt,
+      labels: m.labels,
+    }));
+    // One shared overlay: briefing, commitments, timeline and mailbox questions all see the same corrections.
+    const adjustCommitments: CommitmentAdjuster = (list) =>
+      applyCommitmentCorrections(list, this.feedbackStore.list({ accountKey, limit: 1000 }));
+    return { accountKey, messages, selfAddresses: inferSelfAddresses(messages), adjustCommitments };
+  }
+
+  getAiMetrics(): AiMetricsSummary {
+    return this.meteredAi.summarize();
+  }
+
+  async getDailyBriefing(now: Date = new Date()): Promise<DailyBriefing> {
+    const { messages, selfAddresses, adjustCommitments } = await this.loadInboxIntelligenceInput();
+    return buildDailyBriefing(messages, { now, selfAddresses, adjustCommitments });
+  }
+
+  async listCommitments(): Promise<Commitment[]> {
+    const { messages, selfAddresses, adjustCommitments } = await this.loadInboxIntelligenceInput();
+    const safe = messages.filter((m) => !scanForInjection(m.subject, m.body, m.from).suspicious);
+    return adjustCommitments(extractCommitments(safe, { selfAddresses }));
+  }
+
+  async getThreadTimeline(threadId: string): Promise<TimelineEntry[]> {
+    const { messages, selfAddresses, adjustCommitments } = await this.loadInboxIntelligenceInput();
+    return buildThreadTimeline(messages.filter((m) => m.threadId === threadId), { selfAddresses, adjustCommitments });
+  }
+
+  async askMailbox(question: string, threadId?: string): Promise<MailboxAnswer> {
+    const { messages, selfAddresses, adjustCommitments } = await this.loadInboxIntelligenceInput();
+    return answerMailboxQuestion(question, messages, { now: new Date(), selfAddresses, threadId, adjustCommitments });
+  }
+
+  async recordFeedback(input: Parameters<SqliteFeedbackStore['record']>[0]): Promise<FeedbackRecord> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    try {
+      return await executeGovernedDashboardTool({
+        bundle: this.gatekeeperBundle,
+        toolName: 'record_feedback',
+        classification: 'write',
+        riskLevel: 'low',
+        runId: `feedback-${randomUUID().slice(0, 12)}`,
+        delegatedUserId: input.actor,
+        input: { kind: input.kind, targetId: input.targetId, actor: input.actor },
+        metadata: { target: 'local_only' },
+        execute: () => {
+          const rec = this.feedbackStore.record(input, accountKey);
+          this.recordAuditSafe('feedback_recorded', { feedbackId: rec.feedbackId, kind: rec.kind, targetId: rec.targetId, actor: rec.actor });
+          return rec;
+        },
+      });
+    } catch (err) {
+      if (err instanceof GatekeeperDeniedError && !isValidHumanActor(input.actor)) {
+        throw new FeedbackError('Feedback must name a human actor.');
+      }
+      this.unwrapGatekeeperDomainError(err);
+    }
+  }
+
+  async listFeedback(): Promise<{ items: FeedbackRecord[]; suggestions: FeedbackSuggestion[] }> {
+    const { accountKey } = await this.resolveActiveAccountKey();
+    const items = this.feedbackStore.list({ accountKey, limit: 200 });
+    return { items, suggestions: summarizeFeedback(items) };
+  }
+
   /**
    * Read-only Follow-Ups list derived deterministically from SQLite snapshots, cached AI
    * analyses, grounded signal extraction, and persisted follow-up states.
@@ -1805,6 +1900,8 @@ export class DashboardService {
   private async resolveMessageAndAnalysisForWrite(messageId: string): Promise<{
     msg: NormalizedGmailMessage;
     priorContext: DraftThreadContextMessage[];
+    /** Related messages from other threads; checked against the draft but never sent to the AI provider. */
+    evidenceContext: DraftThreadContextMessage[];
     intelligenceOutcome: EmailIntelligenceOutcome;
   }> {
     const { accountKey } = await this.resolveActiveAccountKey();
@@ -1823,6 +1920,16 @@ export class DashboardService {
         body: m.body,
         receivedAt: m.receivedAt,
       }));
+
+    const inThread = new Set(priorContext.map((m) => m.id));
+    const accountMessages = this.snapshotStore.listMessages(500, accountKey);
+    const byId = new Map(accountMessages.map((m) => [m.id, m]));
+    const evidenceContext: DraftThreadContextMessage[] = retrieveRelatedEmailContext(msg, accountMessages, { maxResults: 5 })
+      .filter((h) => !inThread.has(h.messageId) && byId.has(h.messageId))
+      .map((h) => {
+        const m = byId.get(h.messageId)!;
+        return { id: m.id, from: m.from, subject: m.subject, body: m.body, receivedAt: m.receivedAt };
+      });
 
     let persisted = this.snapshotStore.getAnalysis(msg.id, accountKey);
     if (!persisted) {
@@ -1852,6 +1959,7 @@ export class DashboardService {
     return {
       msg,
       priorContext,
+      evidenceContext,
       intelligenceOutcome: persisted!.outcome,
     };
   }
@@ -1883,11 +1991,11 @@ export class DashboardService {
 
   async generateDraftForMessage(
     messageId: string,
-    opts: { explicitHumanRequest?: boolean } = {},
+    opts: { explicitHumanRequest?: boolean; tone?: DraftTone } = {},
   ): Promise<GenerateDraftOutcome> {
-    const { msg, priorContext, intelligenceOutcome } = await this.resolveMessageAndAnalysisForWrite(messageId);
+    const { msg, priorContext, evidenceContext, intelligenceOutcome } = await this.resolveMessageAndAnalysisForWrite(messageId);
     const sourceIdempotencyKey = computeIdempotencyKey(msg);
-    const injectionMatches = this.scanMessageAndThreadForGatekeeper(msg, priorContext);
+    const injectionMatches = this.scanMessageAndThreadForGatekeeper(msg, [...priorContext, ...evidenceContext]);
 
     try {
       return await executeGovernedDashboardTool({
@@ -1913,9 +2021,11 @@ export class DashboardService {
             email: msg,
             threadId: msg.threadId,
             threadContext: priorContext,
+            evidenceContext,
             intelligenceOutcome,
             sourceIdempotencyKey,
             allowUncertainExplicitDraft: opts.explicitHumanRequest === true,
+            tone: opts.tone,
           }),
       });
     } catch (err) {
@@ -2255,10 +2365,10 @@ export class DashboardService {
     if (!bundle) {
       throw new DraftWorkflowError('DRAFT_NOT_FOUND', `Draft "${draftId}" not found.`);
     }
-    const { msg, priorContext, intelligenceOutcome } = await this.resolveMessageAndAnalysisForWrite(
+    const { msg, priorContext, evidenceContext, intelligenceOutcome } = await this.resolveMessageAndAnalysisForWrite(
       bundle.draft.sourceEmailId,
     );
-    const injectionMatches = this.scanMessageAndThreadForGatekeeper(msg, priorContext);
+    const injectionMatches = this.scanMessageAndThreadForGatekeeper(msg, [...priorContext, ...evidenceContext]);
 
     try {
       return await executeGovernedDashboardTool({
@@ -2287,6 +2397,7 @@ export class DashboardService {
             draftId,
             sourceEmail: msg,
             threadContext: priorContext,
+            evidenceContext,
             intelligenceOutcome,
             allowUncertainExplicitDraft: true,
           }),

@@ -35,7 +35,7 @@ flowchart TD
   - `@hazeljs/core` — required peer dependency.
 - **Validation:** Zod v4 (`.strict()` schemas on provider responses, API payloads, and runtime safety configuration).
 - **Frontend:** Native HTML, semantic CSS design tokens (`tokens.css` + `styles.css`), and zero-dependency Vanilla ES modules (`src/dashboard/public/`, zero `innerHTML`, strict Content-Security-Policy).
-- **Testing:** Vitest 5 (`304` automated tests across `17` test files, isolated from `.env` via `vitest.config.mts`).
+- **Testing:** Vitest 5 (`513` automated tests across `25` test files, isolated from `.env` via `vitest.config.mts`).
 
 ---
 
@@ -139,7 +139,7 @@ Copy [`.env.example`](../.env.example) to `.env` (gitignored) to customize local
 | `npm run demo:autonomous` | Separate HazelJS `@Autonomous` (`simulation: true`) demo |
 | `npm run eval:retrieval` | Thread- and message-level retrieval evaluation (`--update-baseline`, `--record-candidates`, `--json`) |
 | `npm run typecheck` | TypeScript strict type-checking (`tsc --noEmit`) |
-| `npm test` | Full offline Vitest suite (`379` tests across `19` test files) |
+| `npm test` | Full offline Vitest suite (`513` tests across `25` test files) |
 | `npm run build` | Production TypeScript compilation to `dist/` |
 | `npm audit` | Dependency vulnerability check |
 
@@ -171,9 +171,19 @@ hazel-mailops/
 │   ├── policy/                # Deterministic policy gate, @hazeljs/agent-gatekeeper, injection scanner
 │   ├── triage/                # Deterministic rule-based triage & entity extractor
 │   └── ui/                    # Sanitized terminal report formatters
-├── tests/                     # 19 Vitest suites (379 unit, security, Gatekeeper, reliability & eval tests)
+├── tests/                     # 25 Vitest suites (513 unit, security, Gatekeeper, reliability & eval tests)
 ├── .env.example               # Placeholder-only environment configuration
 ├── SECURITY.md                # Security architecture, privacy boundaries & reporting policy
 ├── vitest.config.mts          # Offline test isolation config
 └── package.json
 ```
+
+
+## Intelligence layers added after 6ceaaf9
+
+- `src/context/related-context.ts`: evidence-gated BM25 retrieval with chunking, supersession, abstention and confidence labels.
+- `src/facts/fact-extractor.ts` and `src/drafts/evidence.ts`: deterministic fact extraction; draft claims are classified supported / outdated / contradicted / unsupported. Blocking kinds are amount, date, identifier and payment status.
+- `src/inbox/`: `commitments.ts`, `attention.ts` (thread states and daily briefing), `timeline.ts`, `mailbox-search.ts`. All pure functions over the local snapshot, with citations.
+- `src/persistence/feedback-store.ts`: append-only human feedback; `backup.ts`: backup, verify, restore, diagnostics.
+- `src/ai/metered-provider.ts`: optional wrapper recording latency, outcome and error class.
+- Incremental Gmail sync (history ids with a bounded full-sync fallback when the id expires) already existed in `dashboard-service.ts` and `live-provider.ts`; it remains read-only.

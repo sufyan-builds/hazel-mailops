@@ -88,10 +88,42 @@ Failure candidates are small JSON records of one failure: ids, ranks, scores, ca
 
 Failure categories: `wrong_message_retrieved`, `relevant_message_missed`, `outdated_preferred`, `relevant_ranked_too_low`, `wrong_thread_selected`, `cross_account_leakage`, `injection_content_included`, `ambiguous_query`, `context_truncation`, `no_relevant_available`.
 
+## Retriever design (current)
+
+The retriever in `src/context/related-context.ts` chunks bodies (600 chars, 150 overlap, up to 36k chars), scores chunks with BM25, and then applies evidence gates: at least one body term must match, a distinct-term gate blocks generic overlap, same-thread messages need lexical evidence (thread membership alone is only a +10% tie-breaker), at most 2 results per thread, and a relative cutoff of 0.4 of the top score. When nothing clears the gates it abstains. A later message supersedes an earlier one only with an explicit update cue ("moved to", "new price", "rescheduled", ...) plus topical overlap. Messages with injection signals are excluded. Each hit carries a confidence label and matched terms.
+
+## Results (K=3, 28 synthetic scenarios)
+
+| Metric | Legacy retriever (6ceaaf9) | Current retriever |
+|---|---|---|
+| Thread Recall@3 | 0.667 | 1.000 |
+| Thread MRR | 0.646 | 1.000 |
+| Message Recall@3 | 0.583 | 1.000 |
+| Message Precision@3 | 0.740 | 0.979 |
+| Message MRR | 0.542 | 1.000 |
+| Message nDCG@3 | 0.553 | 1.000 |
+| Known gaps | 4 of 13 original | 0 |
+| Security leaks | 0 | 0 |
+
+Reproduce: `npm run eval:retrieval` (current) and `npm run eval:retrieval -- --legacy` (informational, uses `src/eval/retrieval-legacy.ts`). The four gaps listed earlier (`rr-02`, `rr-04`, `rr-05`, `rr-12`) are now passing; their ground truth was not edited. Eleven scenarios (rr-14 to rr-24) were added while developing and four (rr-25 to rr-28) were written after tuning as hold-outs; all four passed.
+
+### Relative-cutoff sweep (message level)
+
+| Cutoff | Recall | Precision |
+|---|---|---|
+| 0 (off) | 1.000 | 0.861 |
+| 0.4 (chosen) | 1.000 | 0.979 |
+| 0.5 | 1.000 | 0.979 |
+| 0.6 | 1.000 | 1.000 |
+| 0.7 | 0.979 | 1.000 |
+| 0.8 | 0.958 | 1.000 |
+
+0.4 was chosen conservatively, to protect recall on a small dataset, rather than at the best-looking value.
+
 ## Current coverage and limits
 
-- **Implemented and tested:** message-level and thread-level metrics, 13 synthetic scenarios, dataset validation, baseline regression detection, candidate record/review/promote, integration with the golden evaluation.
-- **Known retrieval gaps surfaced (reviewed, not fixed here):** same-thread messages are added newest-first before BM25 relevance is applied (`rr-02`, `rr-05`); BM25 cannot tell an outdated message from its update (`rr-04`); only the first 1,500 characters of a body are indexed (`rr-12`). Fixing the retriever is a separate product change.
-- **Cross-account leakage:** the retriever only receives the candidate list it is given, so account isolation is enforced by the caller (the dashboard passes only the connected account's messages). The `cross_account_leakage` category exists for candidates but there is no retrieval-level scenario for it. That boundary is covered by the existing dashboard and Gmail integration tests.
-- **Not supported:** live Gmail data, embeddings or LLM-judged relevance, paid services.
-- **Small sample:** 13 hand-built scenarios detect regressions and expose design weaknesses; they do not estimate production quality.
+- **Implemented and tested:** message-level and thread-level metrics, 28 synthetic scenarios, dataset validation, baseline regression detection (the baseline was regenerated deliberately after reviewing the diff, not auto-accepted), candidate record/review/promote.
+- **Overfitting risk:** the dataset is small, hand-written, and was iterated on while tuning. Only four scenarios are true hold-outs. Perfect scores here mean the known failure modes are covered, not that production quality is perfect. See `docs/VALIDATION_PLAN.md` for how to measure on a dedicated test mailbox.
+- **Speed:** retrieval is linear in candidate count. Measured on this machine with synthetic data (`npm run bench`): about 55 ms for 100 messages, 264 ms for 500, and 1.0 s for 2,000. Sync is bounded (50 messages per run by default), so this was not optimized.
+- **Cross-account leakage:** the retriever only receives the candidate list it is given, so account isolation is enforced by the caller. That boundary is covered by the dashboard and Gmail integration tests.
+- **Not supported:** live Gmail data, embeddings or LLM-judged relevance, paid services. Stemming is absent ("delivery" and "deliver" do not match).

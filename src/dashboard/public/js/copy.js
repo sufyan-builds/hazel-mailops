@@ -15,6 +15,10 @@ export const VIEW_META = {
     title: 'Inbox',
     subtitle: 'Read emails, review key takeaways, and prepare replies safely.',
   },
+  briefing: {
+    title: 'Briefing',
+    subtitle: 'What needs you today, what you promised, and what changed — each with its source.',
+  },
   followups: {
     title: 'Follow-ups',
     subtitle: 'Keep track of unanswered questions, deadlines, and open requests.',
@@ -136,6 +140,7 @@ const AUDIT_EVENT_LABELS = {
   draft_approval_blocked: { title: 'Blocked reply for security reasons', tone: 'danger' },
   draft_recovered: { title: 'Recovered unfinished reply', tone: 'attention' },
   followup_status_updated: { title: 'Follow-up updated', tone: 'info' },
+  feedback_recorded: { title: 'Correction recorded', tone: 'info' },
   draft_external_claim_started: { title: 'Preparing approved reply', tone: 'info' },
   draft_external_claim_blocked: { title: 'Blocked unapproved external change', tone: 'danger' },
   draft_external_sync_succeeded: { title: 'Saved draft to Gmail (not sent)', tone: 'positive' },

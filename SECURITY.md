@@ -67,6 +67,17 @@ Hazel MailOps is an **experimental, single-user localhost application** designed
 
 ---
 
+## Additional controls (this release)
+
+- **Evidence-grounded drafting:** draft claims (dates, amounts, identifiers, payment status) must appear in the provided emails; otherwise validation blocks the draft. This is a safety net, not proof of correctness.
+- **AI is advisory:** AI output can never approve a draft, override a human rejection, change approval records or trigger an external action. Approval stays bound to the exact version and content hash.
+- **Feedback is append-only:** database triggers reject UPDATE and DELETE on feedback; only a validated human actor can record it, through the Gatekeeper.
+- **Redaction:** logs and audit details are redacted, including Luhn-valid card numbers. AI metrics record timing and error class only, never prompts or bodies. No cost is shown: the metering wrapper can compute an estimate from pricing passed to it in code, but this application has no setting for pricing, so the dashboard reports tokens (Gemini only) and latency, never a cost.
+- **Backups:** verified with `PRAGMA integrity_check`, create new files only. Nothing is deleted automatically, so backups accumulate until you remove them. They are not encrypted; protect them like the live database.
+- **Known limitations:** feedback attribution is self-declared (there are no user accounts), backups are unencrypted, and the "which address is mine" inference is heuristic. Corrections are shown as unverified statements by the named person and never become evidence.
+- **Limits:** prompt-injection scanning is heuristic and is not a complete defense; email content is always treated as untrusted. The dashboard has no user accounts and relies on localhost binding, Host validation and a CSRF header.
+- **Regression tests:** `tests/security-regression.test.ts` covers safety defaults, forbidden scopes, absence of Gmail write calls, Host validation, redaction and secret scanning.
+
 ## Reporting a Security Issue
 
 If you discover a security vulnerability in Hazel MailOps:

@@ -6,6 +6,8 @@
  *                       does not meet its criteria (synthetic data only; git-ignored)
  *   --baseline <file>   use another baseline file (read, or write with --update-baseline)
  *   --json              print the full report as JSON
+ *   --legacy            informational only: score the pre-upgrade retriever (6ceaaf9) for before/after
+ *                       comparison. Never writes a baseline and always exits 0.
  *
  * Exit code is non-zero when the suite fails (a scenario expected to pass fails, a security-excluded
  * message leaks, the dataset is malformed, or a metric regressed against the committed baseline), and
@@ -14,6 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { RETRIEVAL_SCENARIOS } from './retrieval-dataset';
+import { legacyRetrieveRelatedEmailContext } from './retrieval-legacy';
 import { candidateFromResult, listCandidates, recordCandidate } from './retrieval-candidates';
 import {
   BASELINE_PATH,
@@ -24,6 +27,16 @@ import {
 } from './retrieval-eval';
 
 function main(argv: string[]): number {
+  if (argv.includes('--legacy')) {
+    if (argv.includes('--update-baseline')) {
+      console.error('ERROR: --legacy is informational and cannot be combined with --update-baseline');
+      return 2;
+    }
+    const legacy = runRetrievalSuite({ retriever: legacyRetrieveRelatedEmailContext, allowNoBaseline: true });
+    console.log('LEGACY RETRIEVER (checkpoint 6ceaaf9), informational only');
+    console.log(argv.includes('--json') ? JSON.stringify(legacy, null, 2) : formatRetrievalReport(legacy));
+    return 0;
+  }
   const updating = argv.includes('--update-baseline');
   const flagAt = argv.indexOf('--baseline');
   const baselinePath = flagAt !== -1 && argv[flagAt + 1] ? path.resolve(argv[flagAt + 1]) : BASELINE_PATH;

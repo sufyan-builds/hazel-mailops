@@ -22,6 +22,7 @@ import { DRAFT_STATUSES, DraftWorkflowError, type DraftStatus } from '../drafts/
 import { GmailProviderError } from '../gmail/errors';
 import { deriveDashboardCallbackUri } from '../gmail/credentials-loader';
 import { DEFAULT_OAUTH_CALLBACK_PATH } from '../gmail/oauth';
+import { FeedbackError } from '../persistence/feedback-store';
 import { redactErrorMessage, redactSensitiveText } from '../persistence/redact';
 import {
   GatekeeperApprovalRequiredError,
@@ -43,6 +44,7 @@ import {
   RequestRevisionPayloadSchema,
   SyncInboxPayloadSchema,
   UpdateFollowUpPayloadSchema,
+  FeedbackPayloadSchema,
   type AuditLogScope,
 } from './types';
 
@@ -73,6 +75,7 @@ const STATIC_ALLOWLIST: Readonly<Record<string, { file: string; contentType: str
   '/js/components.js': { file: 'js/components.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/my-day.js': { file: 'js/views/my-day.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/inbox.js': { file: 'js/views/inbox.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/briefing.js': { file: 'js/views/briefing.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/followups.js': { file: 'js/views/followups.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/drafts.js': { file: 'js/views/drafts.js', contentType: 'application/javascript; charset=utf-8' },
   '/js/views/intelligence.js': { file: 'js/views/intelligence.js', contentType: 'application/javascript; charset=utf-8' },
@@ -267,6 +270,9 @@ function mapDomainError(err: unknown): { statusCode: number; code: string; messa
   }
   if (err instanceof HttpRequestError) {
     return { statusCode: err.statusCode, code: err.code, message: err.message, details: err.details };
+  }
+  if (err instanceof FeedbackError) {
+    return { statusCode: 400, code: 'FEEDBACK_INVALID', message: err.message };
   }
   if (err instanceof RuntimeSafetyGuardError) {
     return { statusCode: 403, code: err.code, message: redactSensitiveText(err.message, 240) };
@@ -498,6 +504,44 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
           return sendJson(res, 200, await service.updateFollowUpStatus(messageId, payload));
         }
 
+        if (method === 'GET' && pathname === '/api/ai-metrics') {
+          return sendJson(res, 200, service.getAiMetrics());
+        }
+
+        if (method === 'GET' && pathname === '/api/briefing') {
+          return sendJson(res, 200, await service.getDailyBriefing());
+        }
+
+        if (method === 'GET' && pathname === '/api/commitments') {
+          const items = await service.listCommitments();
+          return sendJson(res, 200, { items, total: items.length });
+        }
+
+        if (method === 'GET' && pathname === '/api/timeline') {
+          const threadId = decodeSafePathSegment(url.searchParams.get('threadId') ?? '');
+          const items = await service.getThreadTimeline(threadId);
+          return sendJson(res, 200, { threadId, items, total: items.length });
+        }
+
+        if (method === 'GET' && pathname === '/api/mailbox-question') {
+          const q = (url.searchParams.get('q') ?? '').trim();
+          if (q.length < 3 || q.length > 300) {
+            throw new HttpRequestError(400, 'INVALID_QUESTION', 'Question must be 3 to 300 characters.');
+          }
+          const rawThread = url.searchParams.get('threadId');
+          const threadId = rawThread ? decodeSafePathSegment(rawThread) : undefined;
+          return sendJson(res, 200, await service.askMailbox(q, threadId));
+        }
+
+        if (method === 'GET' && pathname === '/api/feedback') {
+          return sendJson(res, 200, await service.listFeedback());
+        }
+
+        if (method === 'POST' && pathname === '/api/feedback') {
+          const payload = await readStrictJsonBody(req, FeedbackPayloadSchema);
+          return sendJson(res, 201, await service.recordFeedback(payload));
+        }
+
         if (method === 'GET' && pathname === '/api/ai-analyses') {
           const reviewOnly = url.searchParams.get('reviewOnly') === 'true';
           const items = await service.listAiAnalyses({
@@ -525,6 +569,7 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
           const payload = await readStrictJsonBody(req, GenerateDraftPayloadSchema);
           const outcome = await service.generateDraftForMessage(payload.messageId, {
             explicitHumanRequest: true,
+            tone: payload.tone,
           });
           const status = outcome.outcome === 'created' ? 201 : outcome.outcome === 'failed' ? 502 : 200;
           return sendJson(res, status, outcome);

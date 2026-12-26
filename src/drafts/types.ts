@@ -60,6 +60,10 @@ export interface DraftThreadContextMessage {
   receivedAt?: string | null;
 }
 
+/** Communication styles a reviewer can ask for. Tone changes wording only; it never relaxes factual checks. */
+export const DRAFT_TONES = ['professional', 'friendly', 'formal', 'concise', 'apologetic', 'follow_up'] as const;
+export type DraftTone = (typeof DRAFT_TONES)[number];
+
 /** Provider-independent request for generating or revising a draft response. */
 export interface DraftGenerationRequest {
   requestId: string;
@@ -73,6 +77,8 @@ export interface DraftGenerationRequest {
   };
   untrustedThreadContext: DraftThreadContextMessage[];
   intelligence: EmailIntelligenceOutput;
+  /** Requested communication style. Wording only: facts are validated independently of tone. */
+  tone?: DraftTone;
   /** Present only when generating a controlled revision from an existing version. */
   revision?: {
     previousVersionNumber: number;
@@ -178,9 +184,16 @@ export interface GenerateDraftInput {
   email: Email;
   threadId?: string | null;
   threadContext?: DraftThreadContextMessage[];
+  /**
+   * Related messages from OTHER threads, used ONLY to check the draft's claims (they are not sent to the AI provider).
+   * Lets the evidence layer see conflicts such as two senders quoting different prices.
+   */
+  evidenceContext?: DraftThreadContextMessage[];
   /** Optional pre-computed Phase 3 intelligence outcome; if omitted, analyzed automatically. */
   intelligenceOutcome?: EmailIntelligenceOutcome;
   sourceIdempotencyKey?: string | null;
+  /** Optional communication style for the generated reply (default: professional). */
+  tone?: DraftTone;
   /**
    * When true (explicit human "Draft a Reply" click), allows generating a local `pending_review`
    * draft even when AI flagged benign missing context (`needs_review` with confidence >= 0.60),
@@ -242,6 +255,8 @@ export interface GenerateRevisionInput {
   draftId: string;
   sourceEmail: Email;
   threadContext?: DraftThreadContextMessage[];
+  /** See `GenerateDraftInput.evidenceContext`. */
+  evidenceContext?: DraftThreadContextMessage[];
   intelligenceOutcome?: EmailIntelligenceOutcome;
   allowUncertainExplicitDraft?: boolean;
 }

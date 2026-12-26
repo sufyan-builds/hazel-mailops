@@ -15,6 +15,7 @@ import { buildHash, navigateTo, parseHash, state } from './js/state.js';
 import { cycleThemePreference, initTheme } from './js/theme.js';
 import { renderActivity } from './js/views/activity.js';
 import { isDraftsMounted, renderDrafts, selectDraftInPlace, stepDraftSelection } from './js/views/drafts.js';
+import { renderBriefing } from './js/views/briefing.js';
 import { renderFollowUps } from './js/views/followups.js';
 import { isInboxMounted, renderInbox, selectInboxMessageInPlace, stepInboxSelection } from './js/views/inbox.js';
 import { renderIntelligence } from './js/views/intelligence.js';
@@ -193,6 +194,8 @@ async function renderRoute({ forceFullRender = false } = {}) {
     } else if (view === 'inbox') {
       state.mobileDetailOpen = Boolean(itemId);
       await renderInbox(main, viewContext, itemId);
+    } else if (view === 'briefing') {
+      await renderBriefing(main, viewContext);
     } else if (view === 'followups') {
       await renderFollowUps(main, viewContext);
     } else if (view === 'drafts') {

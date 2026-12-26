@@ -99,6 +99,28 @@ For the full security model and vulnerability reporting guidance, see [SECURITY.
 
 ---
 
+## Inbox Intelligence, Evidence-Checked Drafts and Reliability Tools
+
+All of this runs locally and deterministically (no model calls) and cites the messages it relied on.
+
+- **Daily briefing, commitments, timelines:** `GET /api/briefing`, `/api/commitments`, `/api/timeline?threadId=`. Commitments are classified as confirmed, tentative, requested, suggested or completed; urgency is only "high" for an explicit date that is overdue or within two days.
+- **Mailbox questions:** `GET /api/mailbox-question?q=` answers a fixed set of question types over the *local cache*. It is not a chatbot, and unsupported questions say so. "No results" means "not recognised in the cache", not "does not exist".
+- **Feedback:** `POST /api/feedback` stores append-only human corrections. Corrections show as a visible overlay and are never turned into automatic rules.
+- **Evidence-checked drafts:** every generated draft is checked for dates, amounts, reference numbers and payment claims that no provided email supports. The provided emails are the incoming message, its thread, and up to five related messages from other threads (the related ones are used only for this check and are never sent to the AI provider). If those emails disagree with each other about the same thing (for example $1,200 versus $1 for the same item, or a paid versus outstanding invoice), a draft that states either value is blocked and both sources are cited; nothing is assumed true because it is newer. Only the same sender restating a value with an explicit update ("update:", "moved to"…) resolves a conflict automatically. A draft citing a different reference number than the email it answers is also blocked. "Supported" means "appears in a provided email", not "is true", and conflicts that retrieval does not surface cannot be seen. Blocking problems fail validation; softer ones appear in *missing information*. Tone (professional, friendly, formal, concise, apologetic, follow-up) changes wording only. A passing draft is still `pending_review`; AI output never approves anything.
+- **Dashboard:** the **Briefing** view shows the briefing, commitments, timelines, mailbox questions and a correction form; the Inbox has a reply-tone selector. `GET /api/ai-metrics` reports assistant call counts and latency (no content).
+- **Backup and recovery:** see below.
+
+### Backup, restore and diagnostics (PowerShell)
+
+```powershell
+npm run db:backup                              # new verified snapshot in .data/backups (nothing is ever deleted automatically)
+npm run db:verify -- .data/mailops.sqlite      # integrity check
+npm run db:restore -- .data/backups/<file>.sqlite .data/restored.sqlite   # restores to a NEW path only
+npm run db:diagnose                            # counts of interrupted / uncertain work, no message content
+```
+
+Backup and restore only ever create new files: they never overwrite an existing file and never delete anything, including old backups. Remove old backups yourself. Backups are plain SQLite files holding local mailbox data, so treat them like the database itself.
+
 ## Current Product Status and Limitations
 
 Hazel MailOps is intentionally transparent about what it is today:
@@ -107,6 +129,8 @@ Hazel MailOps is intentionally transparent about what it is today:
 - **Gmail read-only only:** Hazel reads recent Inbox messages on demand (`Sync Inbox` / `Load Older Emails`) and cannot modify labels, mark messages read, archive, or delete emails.
 - **No Gmail draft write-back and no email sending:** Approved replies stay on your computer until you copy and send them manually.
 - **Local SQLite persistence:** Snapshots, follow-ups, drafts, and activity logs are stored locally in `.data/mailops.sqlite`.
+- **Rule-based intelligence:** commitment and follow-up detection are pattern-based and will miss things and occasionally misread. Treat the briefing as a prompt to look, not a substitute for reading.
+- **Not production-ready:** no real-mailbox accuracy study has been done yet (see [docs/VALIDATION_PLAN.md](docs/VALIDATION_PLAN.md)).
 - **Heuristic suspicious-content screening:** Built-in prompt-injection checks provide defense-in-depth, not a guarantee — always read the original email before acting.
 
 ---
@@ -159,7 +183,11 @@ Tests are isolated from your local `.env` and always run offline against determi
 
 ```bash
 npm run typecheck   # TypeScript strict type-checking
-npm test            # Full offline Vitest suite (304 tests across 17 test files)
+npm test            # Full offline Vitest suite (513 tests across 25 test files)
+npm run eval:retrieval   # Retrieval quality + regression check (28 synthetic scenarios)
+npm run eval:drafts      # Draft evidence/safety eval (19 synthetic cases)
+npm run bench            # Local micro-benchmarks (synthetic data)
+npm run demo:intelligence  # Offline demo: briefing, commitments, timeline, evidence check
 npm run build       # Production TypeScript build
 npm audit           # Dependency vulnerability check
 ```

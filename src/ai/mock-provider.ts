@@ -354,20 +354,30 @@ function generateDeterministicDraft(
   const hasThread = thread.length > 0;
 
   const instr = revision?.humanInstructions?.toLowerCase() ?? '';
-  const wantFormal = /\b(formal|executive|professional tone)\b/.test(instr);
-  const wantShorter = /\b(short|shorter|brief|concise|tighten)\b/.test(instr);
+  const tone = request.tone ?? 'professional';
+  const wantFormal = tone === 'formal' || /\b(formal|executive|professional tone)\b/.test(instr);
+  const wantShorter = tone === 'concise' || /\b(short|shorter|brief|concise|tighten)\b/.test(instr);
   const wantOptions = /\b(two|options|alternative|preferred times|time zone|timezone)\b/.test(instr);
-  const wantEmpathy = /\b(apolog|empath|sincere|warmer|warm)\b/.test(instr);
+  const wantEmpathy = tone === 'apologetic' || /\b(apolog|empath|sincere|warmer|warm)\b/.test(instr);
   const wantDetails = /\b(clarif|additional|questions|details|requirements|next step|timeline)\b/.test(instr);
 
-  const greeting = wantFormal
+  const friendly = tone === 'friendly';
+  const greeting = friendly
+    ? firstName
+      ? `Hi ${firstName},`
+      : 'Hi,'
+    : wantFormal
     ? firstName
       ? `Dear ${firstName},`
       : 'Dear Sender,'
     : firstName
       ? `Hello ${firstName},`
       : 'Hello,';
-  const closing = wantFormal ? 'Sincerely,\nHazel MailOps Team' : 'Best regards,\nHazel MailOps Team';
+  const closing = wantFormal
+    ? 'Sincerely,\nHazel MailOps Team'
+    : friendly
+      ? 'Thanks,\nHazel MailOps Team'
+      : 'Best regards,\nHazel MailOps Team';
 
   let coreParagraph: string;
   let explanation: string;
@@ -452,6 +462,12 @@ function generateDeterministicDraft(
 
   // If a human revision was requested with custom wording guidance not covered by flags above,
   // ensure the revised version visibly honors revision context without inventing commitments.
+  if (tone === 'apologetic' && !/\bsorry|apolog/i.test(coreParagraph)) {
+    coreParagraph = `We apologize for any inconvenience. ${coreParagraph}`;
+  }
+  if (tone === 'follow_up') {
+    coreParagraph = `Following up on our earlier conversation. ${coreParagraph}`;
+  }
   let body = `${greeting}\n\n${coreParagraph}\n\n${closing}`;
   if (revision) {
     const extraNotes: string[] = [];

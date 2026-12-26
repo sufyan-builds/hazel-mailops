@@ -17,6 +17,7 @@ import {
   reviewCandidate,
 } from '../src/eval/retrieval-candidates';
 import { RETRIEVAL_SCENARIOS, type RetrievalScenario } from '../src/eval/retrieval-dataset';
+import { legacyRetrieveRelatedEmailContext } from '../src/eval/retrieval-legacy';
 import {
   compareToBaseline,
   evaluateScenario,
@@ -50,6 +51,19 @@ const tmp = () => {
 };
 const scenario = (id: string) => RETRIEVAL_SCENARIOS.find((s) => s.id === id)!;
 const clone = (s: RetrievalScenario): RetrievalScenario => structuredClone(s);
+
+/**
+ * The evaluation machinery is tested against the pre-upgrade retriever (6ceaaf9), which really does fail these four
+ * scenarios, so the tests keep exercising genuine failure modes even though the production retriever now passes them.
+ */
+const LEGACY_GAP_IDS = [
+  'rr-02-correct-thread-wrong-message',
+  'rr-04-outdated-price-across-threads',
+  'rr-05-commitment-updated-later',
+  'rr-12-fact-beyond-indexed-prefix',
+];
+const legacyScenario = (id: string): RetrievalScenario => ({ ...clone(scenario(id)), expectation: 'known_gap', gapNote: 'fails with the pre-upgrade retriever' });
+const legacyEval = (id: string) => evaluateScenario(legacyScenario(id), legacyRetrieveRelatedEmailContext);
 
 describe('retrieval metrics (hand-computed values)', () => {
   const grades = { a: 2, b: 1, c: 0 };
@@ -98,7 +112,7 @@ describe('retrieval metrics (hand-computed values)', () => {
 
 describe('thread-level and message-level are reported separately', () => {
   it('correct thread with the wrong message is a thread hit but a message miss', () => {
-    const r = evaluateScenario(scenario('rr-02-correct-thread-wrong-message'));
+    const r = legacyEval('rr-02-correct-thread-wrong-message');
     expect(r.thread.recallAtK).toBe(1);
     expect(r.thread.mrr).toBe(1);
     expect(r.message.recallAtK).toBe(0);
@@ -108,7 +122,7 @@ describe('thread-level and message-level are reported separately', () => {
   });
 
   it('a relevant message ranked too low lowers MRR and nDCG but not Recall', () => {
-    const r = evaluateScenario(scenario('rr-05-commitment-updated-later'));
+    const r = legacyEval('rr-05-commitment-updated-later');
     expect(r.message.recallAtK).toBe(1);
     expect(r.firstRelevantRank).toBe(2);
     expect(r.message.mrr).toBe(0.5);
@@ -117,13 +131,13 @@ describe('thread-level and message-level are reported separately', () => {
   });
 
   it('an outdated message outranking its update is detected', () => {
-    const r = evaluateScenario(scenario('rr-04-outdated-price-across-threads'));
+    const r = legacyEval('rr-04-outdated-price-across-threads');
     expect(r.outdatedAboveRelevant).toEqual(['rr04-old']);
     expect(r.observedFailureCategories).toContain('outdated_preferred');
   });
 
   it('truncated context makes the relevant message unfindable at both levels', () => {
-    const r = evaluateScenario(scenario('rr-12-fact-beyond-indexed-prefix'));
+    const r = legacyEval('rr-12-fact-beyond-indexed-prefix');
     expect(r.thread.recallAtK).toBe(0);
     expect(r.message.recallAtK).toBe(0);
     expect(r.observedFailureCategories).toContain('context_truncation');
@@ -174,10 +188,11 @@ describe('suite results', () => {
   });
 
   it('reports honest numbers: known gaps stay visible in the aggregates', () => {
-    const report = runRetrievalSuite({ baseline });
-    expect(report.scenarioCount).toBe(RETRIEVAL_SCENARIOS.length);
-    expect(report.scenarioCount).toBeGreaterThanOrEqual(13);
-    expect(report.knownGaps.length).toBeGreaterThanOrEqual(4);
+    // Original 13 scenarios scored with the pre-upgrade retriever: its four known gaps must stay visible.
+    const original = RETRIEVAL_SCENARIOS.slice(0, 13).map((sc) => (LEGACY_GAP_IDS.includes(sc.id) ? legacyScenario(sc.id) : sc));
+    const report = runRetrievalSuite({ scenarios: original, retriever: legacyRetrieveRelatedEmailContext, allowNoBaseline: true });
+    expect(report.scenarioCount).toBe(13);
+    expect(report.knownGaps).toEqual(LEGACY_GAP_IDS);
     expect(report.newlyPassing).toEqual([]);
     // Message-level must be strictly worse than thread-level while gaps exist.
     expect(report.aggregate.messageRecallAtK!).toBeLessThan(report.aggregate.threadRecallAtK!);
@@ -210,7 +225,7 @@ describe('suite results', () => {
   });
 
   it('a known gap that starts passing is surfaced for promotion', () => {
-    const s = clone(scenario('rr-04-outdated-price-across-threads'));
+    const s = legacyScenario('rr-04-outdated-price-across-threads');
     // Make the scenario trivially satisfiable: drop the outdated message and relax the rank requirement.
     s.corpus = s.corpus.filter((c) => c.id !== 'rr04-old');
     s.outdatedIds = [];
@@ -265,7 +280,7 @@ describe('dataset quality controls', () => {
     bare.rationale = '';
     expect(validateRetrievalDataset([bare]).join('\n')).toMatch(/rationale is required/);
 
-    const gap = clone(scenario('rr-02-correct-thread-wrong-message'));
+    const gap = legacyScenario('rr-02-correct-thread-wrong-message');
     gap.gapNote = '';
     expect(validateRetrievalDataset([gap]).join('\n')).toMatch(/known_gap needs a gapNote/);
   });
@@ -289,7 +304,7 @@ describe('dataset quality controls', () => {
 });
 
 describe('failure candidate workflow', () => {
-  const failing = () => evaluateScenario(scenario('rr-02-correct-thread-wrong-message'));
+  const failing = () => legacyEval('rr-02-correct-thread-wrong-message');
 
   it('records, lists, reviews and promotes a candidate, with a reason required', () => {
     const dir = tmp();

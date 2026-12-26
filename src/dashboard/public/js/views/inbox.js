@@ -178,7 +178,10 @@ async function loadMessageDetail(messageId, detailPane) {
   } else if (isSecurity) {
     primaryCta = badge('Reply blocked for safety', 'danger', 'shield');
   } else {
-    primaryCta = el('button', {
+    const toneSelect = el('select', { className: 'tone-select', attrs: { 'aria-label': 'Reply tone (changes wording, never facts)' } },
+      ...[['', 'Default tone'], ['professional', 'Professional'], ['friendly', 'Friendly'], ['formal', 'Formal'], ['concise', 'Concise'], ['apologetic', 'Apologetic'], ['follow_up', 'Follow-up']]
+        .map(([v, l]) => el('option', { text: l, attrs: { value: v } })));
+    const draftBtn = el('button', {
       type: 'button',
       className: 'btn btn-primary btn-sm',
       text: 'Draft a Reply',
@@ -188,7 +191,7 @@ async function loadMessageDetail(messageId, detailPane) {
           btn.disabled = true;
           btn.textContent = 'Writing reply…';
           try {
-            const out = await apiPost('/api/drafts/generate', { messageId: msg.id });
+            const out = await apiPost('/api/drafts/generate', toneSelect.value ? { messageId: msg.id, tone: toneSelect.value } : { messageId: msg.id });
             if (out.outcome === 'created' || out.outcome === 'duplicate') {
               showFeedback(
                 'success',
@@ -213,6 +216,7 @@ async function loadMessageDetail(messageId, detailPane) {
         },
       },
     });
+    primaryCta = el('div', { className: 'row-wrap' }, toneSelect, draftBtn);
   }
 
   const headerRow = el(

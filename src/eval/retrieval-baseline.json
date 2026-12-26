@@ -2,13 +2,13 @@
   "version": 1,
   "k": 3,
   "aggregate": {
-    "scenarios": 13,
-    "threadRecallAtK": 0.9,
-    "threadMrr": 0.85,
-    "messageRecallAtK": 0.8,
-    "messagePrecisionAtK": 0.6481481481481483,
-    "messageMrr": 0.7,
-    "messageNdcgAtK": 0.7261859507142915
+    "scenarios": 28,
+    "threadRecallAtK": 1,
+    "threadMrr": 1,
+    "messageRecallAtK": 1,
+    "messagePrecisionAtK": 0.9791666666666666,
+    "messageMrr": 1,
+    "messageNdcgAtK": 1
   },
   "scenarios": {
     "rr-01-prior-thread-lookup": {
@@ -25,12 +25,12 @@
       }
     },
     "rr-02-correct-thread-wrong-message": {
-      "met": false,
+      "met": true,
       "message": {
-        "recallAtK": 0,
-        "precisionAtK": 0,
-        "mrr": 0,
-        "ndcgAtK": 0
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
       },
       "thread": {
         "recallAtK": 1,
@@ -41,7 +41,7 @@
       "met": true,
       "message": {
         "recallAtK": 1,
-        "precisionAtK": 0.5,
+        "precisionAtK": 1,
         "mrr": 1,
         "ndcgAtK": 1
       },
@@ -51,25 +51,25 @@
       }
     },
     "rr-04-outdated-price-across-threads": {
-      "met": false,
+      "met": true,
       "message": {
         "recallAtK": 1,
-        "precisionAtK": 0.5,
-        "mrr": 0.5,
-        "ndcgAtK": 0.6309297535714574
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
       },
       "thread": {
         "recallAtK": 1,
-        "mrr": 0.5
+        "mrr": 1
       }
     },
     "rr-05-commitment-updated-later": {
-      "met": false,
+      "met": true,
       "message": {
         "recallAtK": 1,
-        "precisionAtK": 0.3333333333333333,
-        "mrr": 0.5,
-        "ndcgAtK": 0.6309297535714574
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
       },
       "thread": {
         "recallAtK": 1,
@@ -119,7 +119,7 @@
       "met": true,
       "message": {
         "recallAtK": 1,
-        "precisionAtK": 0.5,
+        "precisionAtK": 1,
         "mrr": 1,
         "ndcgAtK": 1
       },
@@ -155,19 +155,214 @@
       }
     },
     "rr-12-fact-beyond-indexed-prefix": {
-      "met": false,
+      "met": true,
       "message": {
-        "recallAtK": 0,
-        "precisionAtK": null,
-        "mrr": 0,
-        "ndcgAtK": 0
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
       },
       "thread": {
-        "recallAtK": 0,
-        "mrr": 0
+        "recallAtK": 1,
+        "mrr": 1
       }
     },
     "rr-13-similar-customer-distractor": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-14-multiple-invoices-different-amounts": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-15-price-changes-twice": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-16-acknowledgement-does-not-supersede": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-17-conflicting-statements-both-surfaced": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-18-answer-split-across-threads": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-19-fact-in-middle-of-long-email": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-20-injection-at-end-of-long-email": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-21-weak-overlap-must-abstain": {
+      "met": true,
+      "message": {
+        "recallAtK": null,
+        "precisionAtK": null,
+        "mrr": null,
+        "ndcgAtK": null
+      },
+      "thread": {
+        "recallAtK": null,
+        "mrr": null
+      }
+    },
+    "rr-22-redundant-thread-does-not-fill-results": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-23-deadline-reschedule-across-threads": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-24-similar-subjects-unrelated-conversations": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-25-quantity-corrected-across-threads": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-26-fact-then-many-acknowledgements": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 1,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-27-purchase-order-abbreviation": {
+      "met": true,
+      "message": {
+        "recallAtK": 1,
+        "precisionAtK": 0.5,
+        "mrr": 1,
+        "ndcgAtK": 1
+      },
+      "thread": {
+        "recallAtK": 1,
+        "mrr": 1
+      }
+    },
+    "rr-28-same-sender-unrelated-topics": {
       "met": true,
       "message": {
         "recallAtK": 1,

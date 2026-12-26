@@ -1714,3 +1714,19 @@ details.disclosure[open] summary {
     white-space: normal;
   }
 }
+
+/* Briefing view and reply-tone selector (theme tokens only, so light/dark both work) */
+.tone-select,
+.card select,
+.card input[type='text'] {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  min-width: 0;
+}
+.card input[type='text'] {
+  flex: 1 1 220px;
+}

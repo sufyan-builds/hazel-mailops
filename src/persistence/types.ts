@@ -156,6 +156,7 @@ export type AuditEventType =
   | 'draft_approval_blocked'
   | 'draft_recovered'
   | 'followup_status_updated'
+  | 'feedback_recorded'
   | 'draft_external_claim_started'
   | 'draft_external_claim_blocked'
   | 'draft_external_sync_succeeded'

@@ -310,6 +310,7 @@ function buildDraftUserPrompt(request: DraftGenerationRequest, maxInputChars: nu
         suggestedNextAction: request.intelligence.suggestedNextAction,
         missingContext: request.intelligence.uncertainty.missingContext,
       },
+      ...(request.tone ? { requestedTone: request.tone } : {}),
       ...(request.revision
         ? {
             humanRevisionGuidance: {
@@ -324,6 +325,8 @@ function buildDraftUserPrompt(request: DraftGenerationRequest, maxInputChars: nu
         recipientMustBeExactSourceSenderEmail: true,
         subjectMustNotContainNewlines: true,
         neverInventPricesRefundsOrCalendarConfirmations: true,
+        toneChangesWordingNeverFacts: true,
+        everyDateAmountAndReferenceMustAppearInTheProvidedEmails: true,
         requiresHumanReviewMustBeTrue: true,
         maxBodyChars: 1900,
         maxExplanationChars: 280,

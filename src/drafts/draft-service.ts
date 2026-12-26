@@ -61,6 +61,7 @@ import {
   extractEmailAddress,
   isValidHumanActor,
   sanitizeRevisionInstructions,
+  isDraftTone,
   validateDraftCandidate,
 } from './validation';
 
@@ -78,6 +79,15 @@ function resolveDraftTimeoutMs(value?: number): number {
     return Math.min(Math.floor(value), 60_000);
   }
   return 5_000;
+}
+
+/** Thread messages first, then evidence-only messages from other threads, without duplicates. */
+function mergeEvidenceContext(
+  threadContext: DraftThreadContextMessage[],
+  evidenceContext: DraftThreadContextMessage[] | undefined,
+): DraftThreadContextMessage[] {
+  const seen = new Set(threadContext.map((m) => m.id));
+  return [...threadContext, ...(evidenceContext ?? []).filter((m) => !seen.has(m.id))];
 }
 
 function scanEmailAndThread(
@@ -198,6 +208,9 @@ export class EmailDraftingService {
     const { email } = input;
     const threadContext = input.threadContext ?? [];
     const sourceIdempotencyKey = input.sourceIdempotencyKey ?? computeIdempotencyKey(email);
+    if (input.tone !== undefined && !isDraftTone(input.tone)) {
+      throw new DraftWorkflowError('VALIDATION_FAILED', `Unknown draft tone "${String(input.tone).slice(0, 40)}".`);
+    }
 
     // 1. Duplicate protection before invoking AI
     const existing = this.draftStore.getDraftBySourceEmail(email.id);
@@ -242,7 +255,8 @@ export class EmailDraftingService {
     });
 
     // 3. Untrusted content & thread prompt-injection screening
-    const scan = scanEmailAndThread(email, threadContext);
+    const evidenceMessages = mergeEvidenceContext(threadContext, input.evidenceContext);
+    const scan = scanEmailAndThread(email, evidenceMessages);
     if (scan.suspicious) {
       const reasons = [
         `Prompt-injection patterns detected in untrusted email or thread context (${scan.matches.join(', ')}); draft generation blocked for human review.`,
@@ -394,6 +408,7 @@ export class EmailDraftingService {
       threadContext,
       intelligence: intel.result,
       maxBodyChars: this.intelligenceService.config.maxBodyChars,
+      tone: input.tone,
     });
 
     const providerRes = await this.invokeDraftProvider(request);
@@ -420,7 +435,7 @@ export class EmailDraftingService {
     }
 
     // 7. Strict Zod + security validation on untrusted AI output
-    const validation = validateDraftCandidate(providerRes.raw, email);
+    const validation = validateDraftCandidate(providerRes.raw, email, evidenceMessages);
     if (!validation.ok || !validation.candidate) {
       this.draftStore.appendDraftAudit({
         idempotencyKey: sourceIdempotencyKey,
@@ -828,7 +843,8 @@ export class EmailDraftingService {
     }
 
     const threadContext = input.threadContext ?? [];
-    const scan = scanEmailAndThread(input.sourceEmail, threadContext);
+    const evidenceMessages = mergeEvidenceContext(threadContext, input.evidenceContext);
+    const scan = scanEmailAndThread(input.sourceEmail, evidenceMessages);
     if (scan.suspicious) {
       this.draftStore.appendDraftAudit({
         idempotencyKey: existing.draft.sourceIdempotencyKey,
@@ -931,7 +947,7 @@ export class EmailDraftingService {
       return { outcome: 'failed', error: providerRes.error, timedOut: providerRes.timedOut };
     }
 
-    const validation = validateDraftCandidate(providerRes.raw, input.sourceEmail);
+    const validation = validateDraftCandidate(providerRes.raw, input.sourceEmail, evidenceMessages);
     if (!validation.ok || !validation.candidate) {
       this.draftStore.appendDraftAudit({
         idempotencyKey: existing.draft.sourceIdempotencyKey,
